@@ -19,7 +19,13 @@ for path in "$PACKAGE" "$VERIFY" "$INDEX" "$SIGN" "$FINALIZE"; do
   bash -n "$path" || fail "$path does not parse"
 done
 
-grep -Eq "cron: ['\"]?0 \* \* \* \*['\"]?" "$WORKFLOW" || fail "workflow is not hourly"
+# The hourly schedule was removed on purpose: this repository is a fork, GitHub
+# gives forks no scheduled budget, and every scheduled run only went red. Manual
+# dispatch must stay available; a cron trigger must not come back.
+grep -Fq 'workflow_dispatch:' "$WORKFLOW" || fail "workflow is not manually dispatchable"
+if grep -Eq 'cron:' "$WORKFLOW"; then
+  fail "workflow must not carry a schedule trigger"
+fi
 for term in 'AGENT_RUNTIME_USIGN_SECRET_KEY' 'files/etc/agent-runtime/usign.pub' 'qemu-user-static' 'cmdc --version' 'Sign index and manifests' 'verify_pi_extensions.js' 'verify_pi_extension_conflicts.js' 'verify_commandcode_native.js' 'candidate-release' 'Compare verified latest candidate with stable channel' 'input_sha256'; do
   grep -Fq "$term" "$WORKFLOW" || fail "workflow omits $term"
 done
