@@ -52,7 +52,10 @@ APT_CMD_TIMEOUT=120 aptx_retry clean || echo "WARN: apt clean failed (non-fatal)
 
 # 4) host build prerequisites (fatal if the toolchain bits cannot install).
 echo "== [env] apt install build prerequisites =="
-aptx_retry install dos2unix libfuse-dev libncurses-dev libncursesw5-dev libssl-dev libelf-dev musl musl-tools qemu-user qemu-user-static samba \
+# qemu-user-binfmt, not qemu-user-static: since Ubuntu 26.04 the ubuntu-latest
+# runner no longer offers qemu-user-static (virtual package, no candidate), and
+# its absence aborted this whole transaction with rc=100.
+aptx_retry install dos2unix libfuse-dev libncurses-dev libncursesw5-dev libssl-dev libelf-dev musl musl-tools qemu-user qemu-user-binfmt samba \
 	|| { echo "::error::apt install of build prerequisites failed"; exit 1; }
 
 # 5) bundled ImmortalWrt environment bootstrap (needs root; runs under the
