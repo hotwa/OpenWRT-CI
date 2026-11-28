@@ -4,8 +4,6 @@
 name: Agent-Runtime-Bump
 
 on:
-  schedule:
-    - cron: '0 * * * *'
   workflow_dispatch:
     inputs:
       dry_run:
