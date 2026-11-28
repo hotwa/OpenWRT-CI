@@ -77,7 +77,7 @@ jobs:
       WRT_REQUIRED_DEVICE: jdcloud_re-ss-01
       WRT_WAN_PROTOCOL: dhcp
       CI_NAME: CPE-706-A-6.18-MANUAL
-      RUNNER_LABELS: '["ubuntu-latest"]'
+      RUNNER_LABELS: '["ubuntu-24.04"]'
       JOB_TIMEOUT_MINUTES: 360
 
   cpe_overlay_b:
@@ -144,5 +144,5 @@ jobs:
       WRT_REQUIRED_DEVICE: jdcloud_re-ss-01
       WRT_WAN_PROTOCOL: ${{ inputs.WAN_PROTOCOL || 'dhcp' }}
       CI_NAME: CPE-5G-RE-SS-01-WIFI-B-6.18
-      RUNNER_LABELS: '["ubuntu-latest"]'
+      RUNNER_LABELS: '["ubuntu-24.04"]'
       JOB_TIMEOUT_MINUTES: 360

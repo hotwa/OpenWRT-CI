@@ -35,7 +35,7 @@ has_regex '^      hold_minutes:$' || fail "hold_minutes input is missing"
 has_regex '^        type: number$' || fail "hold_minutes must be numeric"
 has_regex '^        default: 30$' || fail "default hold must be 30 minutes"
 has_regex 'HOLD_MINUTES < 1 \|\| HOLD_MINUTES > 90' || fail "1-90 hold bound is missing"
-has_regex '^    runs-on: ubuntu-latest$' || fail "runner must be ubuntu-latest"
+has_regex '^    runs-on: ubuntu-24.04$' || fail "runner must be ubuntu-24.04"
 has_regex '^    timeout-minutes: 100$' || fail "job timeout is missing"
 has_fixed 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803' || fail "checkout SHA is not pinned to the repository version"
 

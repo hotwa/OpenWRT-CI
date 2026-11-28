@@ -38,7 +38,7 @@ concurrency:
 jobs:
   validate:
     name: Validate fleet and source build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout deployment guards
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -60,7 +60,7 @@ jobs:
     name: Read-only Tailnet preflight
     needs: validate
     if: inputs.TARGET != 'none' && (inputs.PREFLIGHT || inputs.DEPLOY)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: firmware-cd
     permissions:
       actions: read
@@ -112,7 +112,7 @@ jobs:
     name: Approved sequential sysupgrade
     needs: [validate, preflight]
     if: inputs.TARGET != 'none' && inputs.DEPLOY && needs.preflight.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     environment: firmware-cd
     permissions:
       actions: read

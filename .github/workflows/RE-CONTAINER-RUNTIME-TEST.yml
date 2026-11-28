@@ -98,7 +98,7 @@ jobs:
       WRT_CONTAINER_RUNTIME_MODE: ${{ inputs.CONTAINER_RUNTIME_MODE || 'prebuilt' }}
       WRT_CONTAINER_RUNTIME_VERSION: ${{ inputs.CONTAINER_RUNTIME_VERSION }}
       CI_NAME: RE-SS-01-CONTAINER-TEST
-      RUNNER_LABELS: '["ubuntu-latest"]'
+      RUNNER_LABELS: '["ubuntu-24.04"]'
       JOB_TIMEOUT_MINUTES: 360
 
   re-cs-02:
@@ -144,7 +144,7 @@ jobs:
       WRT_CONTAINER_RUNTIME_MODE: ${{ inputs.CONTAINER_RUNTIME_MODE || 'prebuilt' }}
       WRT_CONTAINER_RUNTIME_VERSION: ${{ inputs.CONTAINER_RUNTIME_VERSION }}
       CI_NAME: RE-CS-02-CONTAINER-TEST
-      RUNNER_LABELS: '["ubuntu-latest"]'
+      RUNNER_LABELS: '["ubuntu-24.04"]'
       JOB_TIMEOUT_MINUTES: 360
 
   re-cs-07:
@@ -190,5 +190,5 @@ jobs:
       WRT_CONTAINER_RUNTIME_MODE: ${{ inputs.CONTAINER_RUNTIME_MODE || 'prebuilt' }}
       WRT_CONTAINER_RUNTIME_VERSION: ${{ inputs.CONTAINER_RUNTIME_VERSION }}
       CI_NAME: RE-CS-07-CONTAINER-TEST
-      RUNNER_LABELS: '["ubuntu-latest"]'
+      RUNNER_LABELS: '["ubuntu-24.04"]'
       JOB_TIMEOUT_MINUTES: 360

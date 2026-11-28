@@ -96,7 +96,7 @@ jobs:
       WRT_EMMC_DATA_PROVISIONING: true
       WRT_CONTAINER_RUNTIME_TEST: true
       CI_NAME: RE-SS-01-BUILD
-      RUNNER_LABELS: '["ubuntu-latest"]'
+      RUNNER_LABELS: '["ubuntu-24.04"]'
       JOB_TIMEOUT_MINUTES: 360
       WG_SITE_ROLE: server
       WG_SITE_U2R_ENABLE: '0'
@@ -149,7 +149,7 @@ jobs:
       WRT_EMMC_DATA_PROVISIONING: true
       WRT_CONTAINER_RUNTIME_TEST: true
       CI_NAME: RE-CS-02-BUILD
-      RUNNER_LABELS: '["ubuntu-latest"]'
+      RUNNER_LABELS: '["ubuntu-24.04"]'
       JOB_TIMEOUT_MINUTES: 360
       WG_SITE_ROLE: client
       WG_SITE_U2R_ENABLE: '0'

@@ -136,7 +136,7 @@ on:
       RUNNER_LABELS:
         required: false
         type: string
-        default: '["ubuntu-latest"]'
+        default: '["ubuntu-24.04"]'
       JOB_TIMEOUT_MINUTES:
         required: false
         type: number

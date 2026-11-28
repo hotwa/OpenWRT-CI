@@ -24,7 +24,7 @@ permissions:
 jobs:
   release:
     name: Verify and publish public firmware
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       actions: read

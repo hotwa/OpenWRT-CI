@@ -128,5 +128,5 @@ jobs:
       WRT_TEST: ${{inputs.TEST}}
 
       CI_NAME: ${{ contains(fromJSON('["schedule","workflow_run"]'), github.event_name) && format('{0}-AUTO', github.workflow) || format('{0}-MANUAL', github.workflow) }}
-      RUNNER_LABELS: '["ubuntu-latest"]'
+      RUNNER_LABELS: '["ubuntu-24.04"]'
       JOB_TIMEOUT_MINUTES: 360
