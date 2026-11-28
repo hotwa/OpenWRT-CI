@@ -93,7 +93,9 @@ if grep -q "$TEST_KEY_1" "$INJECT_LOG" || grep -q "$TEST_KEY_2" "$INJECT_LOG"; t
   exit 1
 fi
 
-if grep -R --exclude-dir=.git -n -E 'BEGIN (OPENSSH|RSA|EC|DSA) PRIVATE KEY' "$ROOT_DIR" >/dev/null; then
+# Only tracked files count here: the build workspace also carries an untracked
+# clone of the upstream tree at ./wrt, which is not part of this repository.
+if git -C "$ROOT_DIR" grep -I -l -E 'BEGIN (OPENSSH|RSA|EC|DSA) PRIVATE KEY' -- . >/dev/null; then
   echo "repository contains a private SSH key"
   exit 1
 fi
