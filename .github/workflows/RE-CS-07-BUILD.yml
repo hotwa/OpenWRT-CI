@@ -68,5 +68,5 @@ jobs:
       WRT_EMMC_DATA_PROVISIONING: true
       WRT_CONTAINER_RUNTIME_TEST: true
       CI_NAME: RE-CS-07-BUILD
-      RUNNER_LABELS: '["ubuntu-latest"]'
+      RUNNER_LABELS: '["ubuntu-24.04"]'
       JOB_TIMEOUT_MINUTES: 360
