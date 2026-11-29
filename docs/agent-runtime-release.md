@@ -7,7 +7,7 @@ resolves those packages, dynamically aligns every discovered
 `@earendil-works/*` package to the resolved Pi generation, then imports every
 extension through Pi's Jiti loader before it can publish anything.
 
-Every hourly run constructs the latest registry candidate for both musl
+Every manually dispatched run constructs the latest registry candidate for both musl
 architectures, checks native dependencies, and compares its generated
 `input_sha256` with the signed stable channel. It advances the immutable runtime
 sequence and publishes only when the verified candidate differs or the channel

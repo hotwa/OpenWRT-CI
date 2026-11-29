@@ -14,7 +14,7 @@ pin，以及设备如何只接受完整、已签名的运行时 generation。
 | :--- | :--- | :--- |
 | 内容 | agent CLI、CLI 插件、包管理器、Multica | Node.js、uv、CPython 3.13、OpenWrt 源码、内核 |
 | 版本策略 | 每次候选构建解析 latest；在 generation 内写入精确 lock 与组件清单 | 精确版本 + 校验和，只有人工改 |
-| 交付方式 | 每小时 UTC 第 0 分钟构建、探测并发布一对已签名的不可变 generation | 随固件人工提交；改动须说明体积与启动影响 |
+| 交付方式 | 人工触发 `workflow_dispatch` 手动构建、探测并发布一对已签名的不可变 generation（不再定时轮询） | 随固件人工提交；改动须说明体积与启动影响 |
 | 设备行为 | 仅经 `agent-runtime` 下载、验签、健康检查并原子切换完整 generation | `/opt` 中的固件基线是只读回退源 |
 
 应用层自动化并不让设备解析 `@latest`。`Agent-Runtime-Bump.yml` 只在
