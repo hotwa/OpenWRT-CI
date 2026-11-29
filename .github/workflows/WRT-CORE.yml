@@ -1157,6 +1157,11 @@ jobs:
           . $GITHUB_WORKSPACE/Scripts/function.sh
           cd ./wrt/
 
+          # Selectively absorbed upstream net/DSA fixes (Scripts/patches/
+          # upstream-absorb).  Kernel patches only; independent of the
+          # upstream NSS rewrite, so they can ride the pinned 0fb9b10 tree.
+          bash "$GITHUB_WORKSPACE/Scripts/apply_upstream_absorb.sh" .
+
           generate_config && cat .config
 
           if [ "${WRT_CONTAINER_RUNTIME_RESOLVED_MODE:-}" = "openwrt" ]; then
