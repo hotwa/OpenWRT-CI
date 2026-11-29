@@ -13,7 +13,15 @@ for path in "$POLICY" "$RELEASE" "$AGENTS" "$README" "$WORKFLOW"; do
   [ -f "$path" ] || fail "missing $path"
 done
 
-grep -Eq "cron: ['\"]?0 \* \* \* \*['\"]?" "$WORKFLOW" || fail "workflow is no longer hourly"
+grep -Fq "workflow_dispatch:" "$WORKFLOW" || fail "workflow lost manual dispatch trigger"
+if grep -Eq "cron: ['\"]?0 \* \* \* \*['\"]?" "$WORKFLOW"; then
+  fail "workflow is still scheduled hourly; the bump is manual-dispatch only"
+fi
+for doc in "$POLICY" "$RELEASE" "$AGENTS" "$README"; do
+  if grep -Eq "每小时|hourly|0 \* \* \* \*" "$doc"; then
+    fail "documentation still advertises the retired hourly schedule: $doc"
+  fi
+done
 for term in 'Pi / CommandCode' '已签名的不可变 generation' 'Node.js' 'CPython 3.13' '固件不预置任何用户' '/data/node'; do
   grep -Fq "$term" "$POLICY" || fail "policy omits $term"
 done
