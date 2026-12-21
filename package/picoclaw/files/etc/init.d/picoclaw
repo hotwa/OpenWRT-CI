@@ -27,11 +27,13 @@ wait_data_ready() {
 }
 
 start_service() {
-	local home conf host port model
+	local home conf host port model has_provider auto_sync magpie_url
 	home="$(cfg home '/data/agents/picoclaw')"
 	conf="$(cfg config "$home/config/config.json")"
 	host="$(cfg gateway_host '127.0.0.1')"
 	port="$(cfg gateway_port '18790')"
+	auto_sync="$(cfg auto_magpie_sync '1')"
+	magpie_url="$(cfg magpie_url 'http://127.0.0.1:3425/v1')"
 
 	case "$host" in
 		127.0.0.1|localhost) host="127.0.0.1" ;;
@@ -43,6 +45,11 @@ start_service() {
 		log "data partition unavailable; service not started"
 		return 0
 	}
+
+	if [ "$auto_sync" = "1" ] && [ -x /usr/libexec/picoclaw-magpie-sync ]; then
+		PICOCLAW_HOME="$home" PICOCLAW_CONFIG="$conf" PICOCLAW_MAGPIE_URL="$magpie_url" \
+			/usr/libexec/picoclaw-magpie-sync || true
+	fi
 
 	[ -f "$conf" ] || { log "no config at $conf; fail-closed (not starting)"; return 0; }
 	[ ! -L "$conf" ] || { log "refusing symlinked config: $conf"; return 0; }

@@ -1,19 +1,23 @@
 #!/bin/sh
 # Idempotent boot/service provisioning for PicoClaw.
 #  - refuses to create anything under an unmounted /data (never writes overlay)
-#  - creates the unprivileged picoclaw account (OpenWrt has no su, so procd
-#    drops privileges itself via user/group)
+#  - creates the unprivileged picoclaw account (uid/gid 65530 to avoid colliding
+#    with container nonroot uid 65532 used by Magpie)
 #  - creates 0700 directories and a minimal fail-closed template config only
 #    when no config exists; existing config/security files are never replaced
+#  - maintains the compatibility symlink ${ROOT_HOME}/.picoclaw -> $HOME_DIR
+#    only after /data is confirmed mounted
 set -eu
 
 DATA_ROOT="${PICOCLAW_DATA_ROOT:-/data}"
 PROC_MOUNTS="${PICOCLAW_PROC_MOUNTS:-/proc/mounts}"
 ETC_DIR="${PICOCLAW_ETC_DIR:-/etc}"
+ROOT_HOME="${PICOCLAW_ROOT_HOME:-/root}"
 TEMPLATE="${PICOCLAW_TEMPLATE:-/usr/share/picoclaw/config.template.json}"
 MOUNT_WAIT="${PICOCLAW_MOUNT_WAIT:-30}"
 HOME_DIR="${PICOCLAW_HOME:-$DATA_ROOT/agents/picoclaw}"
 CONF_FILE="${PICOCLAW_CONFIG:-$HOME_DIR/config/config.json}"
+DEFAULT_UID="${PICOCLAW_DEFAULT_UID:-65530}"
 MODE="${1:-full}"
 
 log() { logger -t picoclaw-prepare "$*" 2>/dev/null || true; echo "picoclaw-prepare: $*" >&2; }
@@ -27,10 +31,10 @@ ensure_account() {
 	[ -f "$ETC_DIR/group" ] || : > "$ETC_DIR/group"
 	[ -f "$ETC_DIR/passwd" ] || : > "$ETC_DIR/passwd"
 	if ! grep -q '^picoclaw:' "$ETC_DIR/group" 2>/dev/null; then
-		printf 'picoclaw:x:65532:\n' >> "$ETC_DIR/group"
+		printf 'picoclaw:x:%s:\n' "$DEFAULT_UID" >> "$ETC_DIR/group"
 	fi
 	if ! grep -q '^picoclaw:' "$ETC_DIR/passwd" 2>/dev/null; then
-		printf 'picoclaw:x:65532:65532:picoclaw:/data/agents/picoclaw:/bin/false\n' >> "$ETC_DIR/passwd"
+		printf 'picoclaw:x:%s:%s:picoclaw:/data/agents/picoclaw:/bin/false\n' "$DEFAULT_UID" "$DEFAULT_UID" >> "$ETC_DIR/passwd"
 	fi
 }
 
@@ -38,7 +42,7 @@ ensure_account
 [ "$MODE" = "--account-only" ] && exit 0
 
 OWNER_SPEC="$(awk -F: '$1 == "picoclaw" { print $3 ":" $4; exit }' "$ETC_DIR/passwd" 2>/dev/null || true)"
-[ -n "$OWNER_SPEC" ] || OWNER_SPEC="65532:65532"
+[ -n "$OWNER_SPEC" ] || OWNER_SPEC="${DEFAULT_UID}:${DEFAULT_UID}"
 
 wait_until=0
 while ! data_mounted; do
@@ -98,4 +102,19 @@ for f in "$CONF_FILE" "${CONF_FILE%/*}/.security.yml"; do
 		chown "$OWNER_SPEC" "$f" 2>/dev/null || true
 	fi
 done
+
+# Maintain compatibility symlink /root/.picoclaw -> $HOME_DIR only after /data
+# is confirmed mounted. Never delete or overwrite a real directory/file.
+if [ -n "$ROOT_HOME" ]; then
+	mkdir -p "$ROOT_HOME" 2>/dev/null || true
+	compat_link="$ROOT_HOME/.picoclaw"
+	if [ ! -e "$compat_link" ] || [ -L "$compat_link" ]; then
+		cur_target="$(readlink "$compat_link" 2>/dev/null || true)"
+		if [ "$cur_target" != "$HOME_DIR" ]; then
+			ln -sfn "$HOME_DIR" "$compat_link" 2>/dev/null || true
+		fi
+	else
+		log "warning: $compat_link exists and is not a symlink; leaving untouched"
+	fi
+fi
 exit 0

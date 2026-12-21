@@ -1,8 +1,11 @@
 # PicoClaw gateway configuration for this firmware.
-# The service is NOT enabled at boot by default; use /etc/init.d/picoclaw enable
-# or the LuCI page's autostart switch after configuring a model.
+# OpenWrt APK postinst enables this init script by default; the service remains
+# fail-closed (does not start) until a provider/model is configured or synced
+# from a reachable loopback Magpie endpoint.
 config picoclaw 'main'
 	option home '/data/agents/picoclaw'
 	option config '/data/agents/picoclaw/config/config.json'
 	option gateway_host '127.0.0.1'
 	option gateway_port '18790'
+	option auto_magpie_sync '1'
+	option magpie_url 'http://127.0.0.1:3425/v1'

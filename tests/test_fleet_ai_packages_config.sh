@@ -16,6 +16,7 @@ grep -qx 'CONFIG_TARGET_PER_DEVICE_ROOTFS=y' "$ROOT_DIR/Config/IPQ60XX-RE-CS-02.
 grep -qx 'CONFIG_PACKAGE_openwrt-mcp=y' "$ROOT_DIR/Config/IPQ60XX-RE-CS-02.txt"
 grep -qx 'CONFIG_PACKAGE_picoclaw=y' "$ROOT_DIR/Config/IPQ60XX-RE-CS-02.txt"
 grep -qx 'CONFIG_PACKAGE_luci-app-picoclaw=y' "$ROOT_DIR/Config/IPQ60XX-RE-CS-02.txt"
+grep -qx 'CONFIG_PACKAGE_omp-runtime=y' "$ROOT_DIR/Config/IPQ60XX-RE-CS-02.txt"
 
 # 3) RE-SS-01 & RE-CS-07: openwrt-mcp=y, picoclaw & luci-app-picoclaw disabled + PER_DEVICE_ROOTFS
 for cfg in Config/IPQ60XX-RE-SS-01.txt Config/IPQ60XX-RE-CS-07-NOWIFI.txt; do
@@ -23,6 +24,7 @@ for cfg in Config/IPQ60XX-RE-SS-01.txt Config/IPQ60XX-RE-CS-07-NOWIFI.txt; do
   grep -qx 'CONFIG_PACKAGE_openwrt-mcp=y' "$ROOT_DIR/$cfg"
   grep -qx '# CONFIG_PACKAGE_picoclaw is not set' "$ROOT_DIR/$cfg"
   grep -qx '# CONFIG_PACKAGE_luci-app-picoclaw is not set' "$ROOT_DIR/$cfg"
+  grep -qx '# CONFIG_PACKAGE_omp-runtime is not set' "$ROOT_DIR/$cfg"
 done
 
 # 4) Role card updated away from outdated "Pi 没有内置 MCP"

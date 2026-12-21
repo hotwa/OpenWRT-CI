@@ -55,6 +55,7 @@ define Package/openwrt-mcp/install
 
 	$(INSTALL_DIR) $(1)/usr/libexec
 	$(INSTALL_BIN) ./files/usr/libexec/openwrt-mcp-prepare $(1)/usr/libexec/openwrt-mcp-prepare
+	$(INSTALL_BIN) ./files/usr/libexec/openwrt-mcp-bootstrap $(1)/usr/libexec/openwrt-mcp-bootstrap
 
 	$(INSTALL_DIR) $(1)/usr/sbin
 	$(INSTALL_BIN) ./files/usr/sbin/openwrt-mcp-pi-pair $(1)/usr/sbin/openwrt-mcp-pi-pair

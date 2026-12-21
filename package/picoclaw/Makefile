@@ -58,12 +58,16 @@ define Package/picoclaw/install
 	$(INSTALL_DIR) $(1)/usr/libexec
 	$(INSTALL_BIN) ./files/usr/libexec/picoclaw-prepare $(1)/usr/libexec/picoclaw-prepare
 	$(INSTALL_BIN) ./files/usr/libexec/picoclaw-chat-worker $(1)/usr/libexec/picoclaw-chat-worker
+	$(INSTALL_BIN) ./files/usr/libexec/picoclaw-magpie-sync $(1)/usr/libexec/picoclaw-magpie-sync
 
 	$(INSTALL_DIR) $(1)/etc/init.d
 	$(INSTALL_BIN) ./files/etc/init.d/picoclaw $(1)/etc/init.d/picoclaw
 
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./files/etc/config/picoclaw $(1)/etc/config/picoclaw
+
+	$(INSTALL_DIR) $(1)/etc/profile.d
+	$(INSTALL_DATA) ./files/etc/profile.d/26-picoclaw.sh $(1)/etc/profile.d/26-picoclaw.sh
 
 	$(INSTALL_DIR) $(1)/usr/share/picoclaw
 	$(INSTALL_DATA) ./files/usr/share/picoclaw/config.template.json $(1)/usr/share/picoclaw/config.template.json

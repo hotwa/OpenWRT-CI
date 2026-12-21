@@ -1,0 +1,125 @@
+#!/bin/sh
+# Idempotent incremental sync from a loopback Magpie /v1/models endpoint into
+# PicoClaw's model_list using the non-secret placeholder key 'local-no-key'.
+#  - refuses non-loopback Magpie URLs
+#  - refuses unmounted /data or symlinked config files
+#  - never overwrites existing model entries or API keys
+#  - sets agents.defaults.model_name to 'magpie-automodel' (or first synced
+#    model) only when model_name is currently empty
+set -eu
+
+DATA_ROOT="${PICOCLAW_DATA_ROOT:-/data}"
+PROC_MOUNTS="${PICOCLAW_PROC_MOUNTS:-/proc/mounts}"
+ETC_DIR="${PICOCLAW_ETC_DIR:-/etc}"
+HOME_DIR="${PICOCLAW_HOME:-$DATA_ROOT/agents/picoclaw}"
+CONF_FILE="${PICOCLAW_CONFIG:-$HOME_DIR/config/config.json}"
+PICOCLAW_BIN="${PICOCLAW_BIN:-/usr/bin/picoclaw}"
+MAGPIE_URL="${PICOCLAW_MAGPIE_URL:-http://127.0.0.1:3425/v1}"
+CURL_BIN="${PICOCLAW_CURL_BIN:-curl}"
+DEFAULT_UID="${PICOCLAW_DEFAULT_UID:-65530}"
+
+PATH="/data/agent-runtime/current/node/bin:/data/agent-runtime/current/bin:/data/node/bin:/opt/node/bin:$PATH"
+export PATH
+
+log() { logger -t picoclaw-magpie-sync "$*" 2>/dev/null || true; }
+
+case "$MAGPIE_URL" in
+	http://127.0.0.1:*|http://localhost:*) ;;
+	*)
+		log "refusing non-loopback magpie_url: $MAGPIE_URL"
+		exit 1
+		;;
+esac
+
+data_mounted() {
+	awk -v target="$DATA_ROOT" '$2 == target && $1 ~ /^\/dev\// && $3 ~ /^(ext4|f2fs)$/ { found = 1 } END { exit !found }' "$PROC_MOUNTS" 2>/dev/null
+}
+
+data_mounted || { log "data partition not mounted; skipping magpie sync"; exit 0; }
+[ -f "$CONF_FILE" ] && [ ! -L "$CONF_FILE" ] || { log "config missing or symlinked: $CONF_FILE"; exit 0; }
+[ -x "$PICOCLAW_BIN" ] || { log "picoclaw binary missing: $PICOCLAW_BIN"; exit 0; }
+
+models_url="${MAGPIE_URL%/}/models"
+models_json="$("$CURL_BIN" -fsS --max-time 3 "$models_url" 2>/dev/null || true)"
+[ -n "$models_json" ] || { log "magpie endpoint unreachable at $models_url; skipping sync"; exit 0; }
+
+if command -v node >/dev/null 2>&1; then
+	model_ids="$(printf '%s' "$models_json" | node -e '
+const fs = require("fs");
+try {
+  const d = JSON.parse(fs.readFileSync(0, "utf8"));
+  for (const m of (d.data || [])) {
+    if (m && typeof m.id === "string" && /^[A-Za-z0-9._:/-]+$/.test(m.id)) console.log(m.id);
+  }
+} catch (_) { process.exit(1); }
+' 2>/dev/null || true)"
+	existing_info="$(node -e '
+const fs = require("fs");
+const d = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+const def = (d.agents && d.agents.defaults && d.agents.defaults.model_name) || "";
+const models = (d.model_list || []).map(x => x && x.model).filter(Boolean);
+console.log("DEFAULT=" + def);
+for (const m of models) console.log("HAS=" + m);
+' "$CONF_FILE" 2>/dev/null || true)"
+elif command -v jq >/dev/null 2>&1; then
+	model_ids="$(printf '%s' "$models_json" | jq -r '.data[]?.id // empty | select(test("^[A-Za-z0-9._:/-]+$"))' 2>/dev/null || true)"
+	existing_info="$(
+		printf 'DEFAULT=%s\n' "$(jq -r '.agents.defaults.model_name // ""' "$CONF_FILE" 2>/dev/null || true)"
+		jq -r '.model_list[]?.model // empty | "HAS=" + .' "$CONF_FILE" 2>/dev/null || true
+	)"
+else
+	log "neither node nor jq available; skipping magpie sync"
+	exit 0
+fi
+
+[ -n "$model_ids" ] || { log "magpie returned no valid model ids; skipping sync"; exit 0; }
+
+orig_default="$(printf '%s\n' "$existing_info" | sed -n 's/^DEFAULT=//p' | head -n 1)"
+added=0
+first_alias=""
+has_automodel=0
+
+export PICOCLAW_HOME="$HOME_DIR"
+export PICOCLAW_CONFIG="$CONF_FILE"
+
+while IFS= read -r mid; do
+	[ -n "$mid" ] || continue
+	if printf '%s\n' "$existing_info" | grep -qxF "HAS=$mid"; then
+		[ "$mid" = "group/automodel" ] && has_automodel=1
+		continue
+	fi
+	alias_name="magpie-$(printf '%s' "$mid" | tr '/:' '--' | sed 's/^group-//')"
+	[ "$mid" = "group/automodel" ] && alias_name="magpie-automodel"
+	if "$PICOCLAW_BIN" --no-color model add \
+		-b "$MAGPIE_URL" \
+		-k local-no-key \
+		-m "$mid" \
+		-n "$alias_name" >/dev/null 2>&1; then
+		added=$((added + 1))
+		[ -z "$first_alias" ] && first_alias="$alias_name"
+		[ "$mid" = "group/automodel" ] && has_automodel=1
+	fi
+done <<EOF
+$model_ids
+EOF
+
+if [ "$added" -gt 0 ]; then
+	if [ -n "$orig_default" ]; then
+		"$PICOCLAW_BIN" --no-color model "$orig_default" >/dev/null 2>&1 || true
+	elif [ "$has_automodel" -eq 1 ]; then
+		"$PICOCLAW_BIN" --no-color model magpie-automodel >/dev/null 2>&1 || true
+	elif [ -n "$first_alias" ]; then
+		"$PICOCLAW_BIN" --no-color model "$first_alias" >/dev/null 2>&1 || true
+	fi
+	log "synced $added new model(s) from $MAGPIE_URL"
+fi
+
+OWNER_SPEC="$(awk -F: '$1 == "picoclaw" { print $3 ":" $4; exit }' "$ETC_DIR/passwd" 2>/dev/null || true)"
+[ -n "$OWNER_SPEC" ] || OWNER_SPEC="${DEFAULT_UID}:${DEFAULT_UID}"
+for f in "$CONF_FILE" "${CONF_FILE%/*}/.security.yml"; do
+	if [ -f "$f" ] && [ ! -L "$f" ]; then
+		chmod 0600 "$f" 2>/dev/null || true
+		chown "$OWNER_SPEC" "$f" 2>/dev/null || true
+	fi
+done
+exit 0

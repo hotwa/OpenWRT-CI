@@ -1,0 +1,156 @@
+#!/bin/sh
+# Idempotent first-boot pairing helper for local Pi and PicoClaw clients.
+#  - refuses to run unless /data is a mounted ext4/f2fs block device
+#  - waits briefly for loopback http://127.0.0.1:8730/health
+#  - mints per-device Bearer tokens locally (0600); never prints token values
+#  - keeps zero standing policies (read-only ubus_list only by default)
+#  - preserves existing unrelated MCP servers and config fields
+set -eu
+
+DATA_ROOT="${OPENWRT_MCP_DATA_ROOT:-/data}"
+PROC_MOUNTS="${OPENWRT_MCP_PROC_MOUNTS:-/proc/mounts}"
+ETC_DIR="${OPENWRT_MCP_ETC_DIR:-/etc}"
+HOME_DIR="${OPENWRT_MCP_HOME:-$DATA_ROOT/agents/openwrt-mcp}"
+CONFIG_FILE="${OPENWRT_MCP_CONFIG:-$HOME_DIR/config/openwrt-mcp}"
+CRED_DIR="${OPENWRT_MCP_CRED_DIR:-$HOME_DIR/credentials}"
+CTL_BIN="${OPENWRT_MCP_CTL_BIN:-/usr/bin/openwrt-mcp-ctl}"
+PI_PAIR_BIN="${OPENWRT_MCP_PI_PAIR_BIN:-/usr/sbin/openwrt-mcp-pi-pair}"
+PI_AGENT_DIR="${OPENWRT_MCP_PI_AGENT_DIR:-$DATA_ROOT/pi/agent}"
+PICOCLAW_BIN="${OPENWRT_MCP_PICOCLAW_BIN:-/usr/bin/picoclaw}"
+PICOCLAW_CONF="${OPENWRT_MCP_PICOCLAW_CONF:-$DATA_ROOT/agents/picoclaw/config/config.json}"
+HEALTH_URL="${OPENWRT_MCP_HEALTH_URL:-http://127.0.0.1:8730/health}"
+MCP_URL="${OPENWRT_MCP_URL:-http://127.0.0.1:8730/mcp}"
+HEALTH_WAIT="${OPENWRT_MCP_HEALTH_WAIT:-30}"
+CURL_BIN="${OPENWRT_MCP_CURL_BIN:-curl}"
+AUTO_PAIR_PI="${OPENWRT_MCP_AUTO_PAIR_PI:-}"
+AUTO_PAIR_PICOCLAW="${OPENWRT_MCP_AUTO_PAIR_PICOCLAW:-}"
+RESTART_PICOCLAW="${OPENWRT_MCP_RESTART_PICOCLAW:-1}"
+
+PATH="/data/agent-runtime/current/node/bin:/data/agent-runtime/current/bin:/data/node/bin:/opt/node/bin:$PATH"
+export PATH
+
+log() { logger -t openwrt-mcp-bootstrap "$*" 2>/dev/null || true; }
+
+case "$HEALTH_URL" in
+	http://127.0.0.1:*|http://localhost:*) ;;
+	*) log "refusing non-loopback health url: $HEALTH_URL"; exit 1 ;;
+esac
+case "$MCP_URL" in
+	http://127.0.0.1:*|http://localhost:*) ;;
+	*) log "refusing non-loopback mcp url: $MCP_URL"; exit 1 ;;
+esac
+
+data_mounted() {
+	awk -v target="$DATA_ROOT" '$2 == target && $1 ~ /^\/dev\// && $3 ~ /^(ext4|f2fs)$/ { found = 1 } END { exit !found }' "$PROC_MOUNTS" 2>/dev/null
+}
+
+read_uci_flag() {
+	key="$1"
+	def="$2"
+	val=""
+	if command -v uci >/dev/null 2>&1; then
+		val="$(uci -q get "openwrt-mcp.@server[0].$key" 2>/dev/null || true)"
+	fi
+	[ -n "$val" ] || val="$def"
+	printf '%s' "$val"
+}
+
+[ -n "$AUTO_PAIR_PI" ] || AUTO_PAIR_PI="$(read_uci_flag auto_pair_pi 1)"
+[ -n "$AUTO_PAIR_PICOCLAW" ] || AUTO_PAIR_PICOCLAW="$(read_uci_flag auto_pair_picoclaw 1)"
+
+data_mounted || { log "data partition not mounted; skipping bootstrap"; exit 0; }
+[ -x "$CTL_BIN" ] || { log "ctl binary missing: $CTL_BIN"; exit 0; }
+
+waited=0
+while ! "$CURL_BIN" -fsS --max-time 2 "$HEALTH_URL" >/dev/null 2>&1; do
+	[ "$waited" -ge "$HEALTH_WAIT" ] && { log "openwrt-mcp health not ready after ${HEALTH_WAIT}s; skipping bootstrap"; exit 0; }
+	sleep 2
+	waited=$((waited + 2))
+done
+
+mkdir -p "$CRED_DIR"
+chmod 0700 "$CRED_DIR"
+
+mint_or_read_token() {
+	client="$1"
+	tfile="$CRED_DIR/${client}.token"
+	if [ -s "$tfile" ] && [ ! -L "$tfile" ]; then
+		chmod 0600 "$tfile" 2>/dev/null || true
+		cat "$tfile"
+		return 0
+	fi
+	if "$CTL_BIN" clients 2>/dev/null | grep -qx "$client"; then
+		log "client '$client' already paired without local token file; leaving untouched"
+		return 1
+	fi
+	pair_out="$("$CTL_BIN" pair "$client" 2>&1 || true)"
+	tok="$(printf '%s\n' "$pair_out" | grep -Eo '[A-Za-z0-9_-]{32,}' | tail -n 1 || true)"
+	unset pair_out
+	[ -n "$tok" ] || { log "failed to mint token for '$client'"; return 1; }
+	tmp="$tfile.tmp.$$"
+	(umask 077; printf '%s\n' "$tok" > "$tmp")
+	chmod 0600 "$tmp"
+	mv "$tmp" "$tfile"
+	printf '%s' "$tok"
+}
+
+# 1) Local Pi pairing (keeps existing mcp.json servers untouched; zero policy)
+if [ "$AUTO_PAIR_PI" = "1" ] && { [ -d "$PI_AGENT_DIR" ] || command -v pi >/dev/null 2>&1; }; then
+	if [ ! -f "$PI_AGENT_DIR/mcp.json" ] || ! grep -q '"openwrt-mcp"' "$PI_AGENT_DIR/mcp.json" 2>/dev/null; then
+		if [ -x "$PI_PAIR_BIN" ] && command -v pi >/dev/null 2>&1; then
+			"$PI_PAIR_BIN" pi-local >/dev/null 2>&1 && log "paired local Pi client 'pi-local' (0 policies)" || true
+		else
+			log "Pi CLI not found; deferring openwrt-mcp registration for Pi"
+		fi
+	fi
+fi
+
+# 2) Local PicoClaw injection (only when picoclaw binary + config exist; zero policy)
+if [ "$AUTO_PAIR_PICOCLAW" = "1" ] && [ -x "$PICOCLAW_BIN" ] && [ -f "$PICOCLAW_CONF" ] && [ ! -L "$PICOCLAW_CONF" ]; then
+	if command -v node >/dev/null 2>&1; then
+		if ! grep -q '"openwrt-mcp"' "$PICOCLAW_CONF" 2>/dev/null; then
+			if tok="$(mint_or_read_token picoclaw)"; then
+				tok_file="$CRED_DIR/picoclaw.token"
+				unset tok
+				if node -e '
+const fs = require("fs");
+const confPath = process.argv[1];
+const tokPath = process.argv[2];
+const mcpUrl = process.argv[3];
+const tok = fs.readFileSync(tokPath, "utf8").trim();
+if (!tok) process.exit(1);
+const d = JSON.parse(fs.readFileSync(confPath, "utf8"));
+d.tools = (d.tools && typeof d.tools === "object") ? d.tools : {};
+d.tools.mcp = (d.tools.mcp && typeof d.tools.mcp === "object") ? d.tools.mcp : {};
+d.tools.mcp.enabled = true;
+d.tools.mcp.servers = (d.tools.mcp.servers && typeof d.tools.mcp.servers === "object") ? d.tools.mcp.servers : {};
+if (!d.tools.mcp.servers["openwrt-mcp"]) {
+  d.tools.mcp.servers["openwrt-mcp"] = {
+    enabled: true,
+    deferred: false,
+    command: "",
+    type: "http",
+    url: mcpUrl,
+    headers: { Authorization: "Bearer " + tok }
+  };
+  const tmp = confPath + ".tmp." + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(d, null, 2) + "\n", { mode: 0o600 });
+  fs.renameSync(tmp, confPath);
+}
+' "$PICOCLAW_CONF" "$tok_file" "$MCP_URL" 2>/dev/null; then
+					owner_spec="$(awk -F: '$1 == "picoclaw" { print $3 ":" $4; exit }' "$ETC_DIR/passwd" 2>/dev/null || true)"
+					[ -n "$owner_spec" ] || owner_spec="65530:65530"
+					chmod 0600 "$PICOCLAW_CONF" 2>/dev/null || true
+					chown "$owner_spec" "$PICOCLAW_CONF" 2>/dev/null || true
+					log "injected openwrt-mcp into PicoClaw config (0 policies)"
+					if [ "$RESTART_PICOCLAW" = "1" ] && [ -x /etc/init.d/picoclaw ]; then
+						/etc/init.d/picoclaw running >/dev/null 2>&1 && /etc/init.d/picoclaw restart >/dev/null 2>&1 || true
+					fi
+				fi
+			fi
+		fi
+	else
+		log "node unavailable; skipping automatic PicoClaw MCP injection"
+	fi
+fi
+exit 0

@@ -11,11 +11,13 @@ grep -Eq '^PKG_HASH:=[0-9a-f]{64}$' "$PKG/Makefile"
 grep -q 'GoPackage/Package/Install/Bin' "$PKG/Makefile"
 grep -q 'GO_ARCH_DEPENDS' "$PKG/Makefile"
 grep -q '+ubus +ubox +uci' "$PKG/Makefile"
+grep -q 'openwrt-mcp-bootstrap' "$PKG/Makefile"
 
 for f in \
   "$PKG/files/etc/init.d/openwrt-mcp" \
   "$PKG/files/usr/bin/openwrt-mcp-ctl" \
   "$PKG/files/usr/libexec/openwrt-mcp-prepare" \
+  "$PKG/files/usr/libexec/openwrt-mcp-bootstrap" \
   "$PKG/files/usr/sbin/openwrt-mcp-pi-pair"; do
   sh -n "$f"
 done
@@ -38,6 +40,17 @@ grep -q 'os.Remove(snapshot)' "$PATCH"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
+
+TEST_PATH="$PATH"
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$TMP/bin"
+  cat <<'MOCK' > "$TMP/bin/chown"
+#!/bin/sh
+exit 0
+MOCK
+  chmod +x "$TMP/bin/chown"
+  TEST_PATH="$TMP/bin:$PATH"
+fi
 
 # Test prepare refuses unmounted /data
 : > "$TMP/mounts.empty"
@@ -75,12 +88,74 @@ OPENWRT_MCP_DATA_ROOT="$TMP/data" \
 grep -q 'sentinel-keep' "$TMP/data/agents/openwrt-mcp/config/openwrt-mcp"
 [ "$(grep -c '^openwrt-mcp:' "$TMP/etc/passwd")" -eq 1 ]
 
+# Test bootstrap refuses non-loopback URL
+if OPENWRT_MCP_HEALTH_URL="http://192.168.1.1:8730/health" \
+   "$PKG/files/usr/libexec/openwrt-mcp-bootstrap" >/dev/null 2>&1; then
+  echo "FAIL: bootstrap accepted non-loopback health url" >&2
+  exit 1
+fi
+
+# Test bootstrap idempotently injects openwrt-mcp into PicoClaw config without leaking token or clobbering other servers
+if command -v node >/dev/null 2>&1; then
+  mkdir -p "$TMP/data/agents/picoclaw/config" "$TMP/data/pi/agent"
+  printf '{"keep_field":1,"tools":{"mcp":{"enabled":false,"servers":{"other":{"type":"stdio","command":"/bin/true"}}}}}\n' > "$TMP/data/agents/picoclaw/config/config.json"
+  touch "$TMP/mock-picoclaw-bin" && chmod +x "$TMP/mock-picoclaw-bin"
+  cat <<'MOCK' > "$TMP/mock-curl"
+#!/bin/sh
+exit 0
+MOCK
+  cat <<'MOCK' > "$TMP/mock-ctl"
+#!/bin/sh
+if [ "$1" = "clients" ]; then
+  cat "${CLIENTS_FILE:-/dev/null}" 2>/dev/null || true
+elif [ "$1" = "pair" ]; then
+  echo "$2" >> "${CLIENTS_FILE:?}"
+  echo "MOCKTOK_123456789012345678901234567890123456"
+fi
+MOCK
+  chmod +x "$TMP/mock-curl" "$TMP/mock-ctl"
+  export CLIENTS_FILE="$TMP/clients.txt"
+  : > "$CLIENTS_FILE"
+  out="$(PATH="$TEST_PATH" OPENWRT_MCP_DATA_ROOT="$TMP/data" \
+    OPENWRT_MCP_PROC_MOUNTS="$TMP/mounts.ok" \
+    OPENWRT_MCP_ETC_DIR="$TMP/etc" \
+    OPENWRT_MCP_CTL_BIN="$TMP/mock-ctl" \
+    OPENWRT_MCP_CURL_BIN="$TMP/mock-curl" \
+    OPENWRT_MCP_PICOCLAW_BIN="$TMP/mock-picoclaw-bin" \
+    OPENWRT_MCP_PICOCLAW_CONF="$TMP/data/agents/picoclaw/config/config.json" \
+    OPENWRT_MCP_PI_AGENT_DIR="$TMP/data/pi/agent" \
+    OPENWRT_MCP_AUTO_PAIR_PI=0 \
+    OPENWRT_MCP_AUTO_PAIR_PICOCLAW=1 \
+    OPENWRT_MCP_RESTART_PICOCLAW=0 \
+    OPENWRT_MCP_HEALTH_WAIT=0 \
+    "$PKG/files/usr/libexec/openwrt-mcp-bootstrap" 2>&1)"
+  ! printf '%s' "$out" | grep -q 'MOCKTOK_'
+  [ "$(stat -c '%a' "$TMP/data/agents/openwrt-mcp/credentials/picoclaw.token")" = "600" ]
+  [ "$(stat -c '%a' "$TMP/data/agents/picoclaw/config/config.json")" = "600" ]
+  jq -e '.keep_field == 1 and .tools.mcp.enabled == true and .tools.mcp.servers.other.command == "/bin/true" and .tools.mcp.servers["openwrt-mcp"].type == "http" and (.tools.mcp.servers["openwrt-mcp"].headers.Authorization | startswith("Bearer MOCKTOK_"))' \
+    "$TMP/data/agents/picoclaw/config/config.json" >/dev/null
+  # Re-run must not mint a second pairing
+  PATH="$TEST_PATH" OPENWRT_MCP_DATA_ROOT="$TMP/data" \
+    OPENWRT_MCP_PROC_MOUNTS="$TMP/mounts.ok" \
+    OPENWRT_MCP_ETC_DIR="$TMP/etc" \
+    OPENWRT_MCP_CTL_BIN="$TMP/mock-ctl" \
+    OPENWRT_MCP_CURL_BIN="$TMP/mock-curl" \
+    OPENWRT_MCP_PICOCLAW_BIN="$TMP/mock-picoclaw-bin" \
+    OPENWRT_MCP_PICOCLAW_CONF="$TMP/data/agents/picoclaw/config/config.json" \
+    OPENWRT_MCP_PI_AGENT_DIR="$TMP/data/pi/agent" \
+    OPENWRT_MCP_AUTO_PAIR_PI=0 \
+    OPENWRT_MCP_AUTO_PAIR_PICOCLAW=1 \
+    OPENWRT_MCP_RESTART_PICOCLAW=0 \
+    OPENWRT_MCP_HEALTH_WAIT=0 \
+    "$PKG/files/usr/libexec/openwrt-mcp-bootstrap"
+  [ "$(grep -c '^picoclaw$' "$CLIENTS_FILE")" -eq 1 ]
+fi
+
 # Patch replay against cached tarball when present
 if [ -f /tmp/pico-upstream/tarballs/openwrt-mcp-v0.5.0.tar.gz ]; then
   mkdir -p "$TMP/src"
   tar -xzf /tmp/pico-upstream/tarballs/openwrt-mcp-v0.5.0.tar.gz -C "$TMP/src"
   patch -p1 -i "$PATCH" -d "$TMP/src/openwrt-mcp-0.5.0" >/dev/null
-  # Run real go test if Go 1.26 is installed
   if [ -x /tmp/go1.26/go/bin/go ]; then
     (cd "$TMP/src/openwrt-mcp-0.5.0" && /tmp/go1.26/go/bin/go test ./...)
   fi

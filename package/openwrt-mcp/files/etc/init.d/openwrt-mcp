@@ -31,6 +31,10 @@ start_service() {
 	procd_set_param stdout 1
 	procd_set_param stderr 1
 	procd_close_instance
+
+	if [ -x /usr/libexec/openwrt-mcp-bootstrap ]; then
+		( /usr/libexec/openwrt-mcp-bootstrap >/dev/null 2>&1 ) &
+	fi
 }
 
 reload_service() {
