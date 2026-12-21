@@ -1,0 +1,29 @@
+#!/bin/sh
+# JDCloud RE-SS-01: ath11k PHYs are REGULATORY_WIPHY_SELF_MANAGED and report
+# country US. The ucode wifi-scripts wait for the configured country to match
+# the PHY before bringing a radio up and abort with REGULATORY_COUNTRY_PENDING
+# when the configuration still says CN, so align every wifi-device to US.
+
+set -eu
+
+BOARD_FILE="${RECS01_BOARD_FILE:-/tmp/sysinfo/board_name}"
+[ "$(cat "$BOARD_FILE" 2>/dev/null || true)" = "jdcloud,re-ss-01" ] || exit 0
+
+if ! uci -q show wireless >/dev/null 2>&1; then
+	wifi config >/dev/null 2>&1 || true
+fi
+
+found=0
+changed=0
+for radio in $(uci -q show wireless | sed -n 's/^wireless\.\([^.]*\)=wifi-device$/\1/p'); do
+	found=1
+	if [ "$(uci -q get "wireless.$radio.country" 2>/dev/null || true)" != "US" ]; then
+		uci set "wireless.$radio.country=US"
+		changed=1
+	fi
+done
+
+[ "$found" = 1 ] || exit 1
+
+[ "$changed" = 0 ] || uci commit wireless
+exit 0
