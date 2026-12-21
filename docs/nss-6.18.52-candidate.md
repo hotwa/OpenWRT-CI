@@ -18,6 +18,8 @@ USB 通用恢复已独立通过 PR #32 合 main（`f44557031fe9761646ab12349fcf7
 
 原源码 `a4638cd` 中的 `990-ath11k-clamp-reg-rule-bandwidth.patch` 在新源码中被删除。候选分支为 CS02 恢复这一完整、已审阅的补丁，SHA256 为 `dd4ad38515ad746630d28dae3669cfef7be3ddb6dc1fd552586a0cf137d1c38a`。补丁将监管规则带宽限制在已有频率范围内，不改国家码、功率或频率端点，不取消 cfg80211 验证。安装器限于 CS02 + 完整源码 `0fb9b10` + backports 7.2 精确版本和包 hash；遇到未知版本或冲突补丁立即失败。源码包上零 fuzz 应用检查、编译后的 C 规则测试及安装器作用域/漂移/幂等测试通过。只重编 CS02；Action `37523641754` 成功，实机告警已消除。
 
+候选分支 `owrt/fleet-trial` 将 RE-SS-01 / RE-CS-02 / RE-CS-07 的源码 pin 推到 `VIKINGYFY/immortalwrt@owrt` `4b2c5b887a231a0ab2f3f26970343cab1b0c2c30`（Linux 6.18.67）。该 pin 的 mac80211 已带上游 `999-ath11k-handle-country-channel-restrictions.patch`：在 `ath11k_reg_update_rule()` 同一位置做带宽 clamp，并在 6GHz-only 射频无可用信道时跳过清空与 WARN。安装器在 `4b2c5b887a` 下校验 999 补丁含 clamp 行后直接返回，不再注入 990（否则 999 的 hunk 冲突导致 mac80211 编译失败）；999 缺失或被改写则报错终止。`0fb9b10` 仍按原逻辑安装 990。
+
 CS02 本次升级还发生备份流程事故：完整数据库目录没有被 sysupgrade 清单覆盖，覆盖断言失败后命令串仍继续刷机。已恢复上一版完整 Gecoos 数据库快照并保留残留目录；近期数据库修改未证明保留。修订升级 skill：暂停数据库后独立枚举、核验归档内容及 CURRENT/MANIFEST 依赖，刷机要求成功覆盖记录和精确归档摘要，任何前置失败都必须停止。
 
 | 构建 | 原源码 pin | 候选 |
