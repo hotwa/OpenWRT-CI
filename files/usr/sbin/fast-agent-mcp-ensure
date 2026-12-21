@@ -1,0 +1,179 @@
+#!/bin/sh
+# Install or upgrade the fast-agent-mcp uv tool into persistent runtime storage.
+# Mutable state lives under DATA_RUNTIME_ROOT (/data on normal routers) so it
+# survives firmware sysupgrade; firmware itself only bootstraps this worker.
+set -u
+
+RUNTIME_ENV="${FAST_AGENT_MCP_RUNTIME_ENV:-/var/run/data-runtime.env}"
+LOCK_FILE="${FAST_AGENT_MCP_LOCK_FILE:-/var/run/fast-agent-mcp-ensure.lock}"
+STATUS_FILE="${FAST_AGENT_MCP_STATUS_FILE:-/var/run/fast-agent-mcp-ensure.status}"
+LOG_FILE="${FAST_AGENT_MCP_LOG_FILE:-/var/run/fast-agent-mcp-ensure.log}"
+UV_BIN_OVERRIDE="${FAST_AGENT_MCP_UV_BIN:-}"
+PACKAGE="fast-agent-mcp"
+MAX_ATTEMPTS="${FAST_AGENT_MCP_MAX_ATTEMPTS:-36}"
+SLEEP_SECONDS="${FAST_AGENT_MCP_SLEEP_SECONDS:-5}"
+
+log() { logger -t fast-agent-mcp-ensure "$*" 2>/dev/null || true; }
+is_number() { case "$1" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac; }
+now_epoch() {
+	now="$(date +%s 2>/dev/null || true)"
+	is_number "$now" && printf '%s\n' "$now" || printf '0\n'
+}
+
+previous_success_epoch() {
+	[ -r "$STATUS_FILE" ] || { printf '0\n'; return 0; }
+	value="$(sed -n 's/^last_success_epoch=//p' "$STATUS_FILE" 2>/dev/null | head -n 1)"
+	is_number "$value" && printf '%s\n' "$value" || printf '0\n'
+}
+
+write_status() {
+	result="$1"
+	attempt_epoch="$2"
+	success_epoch="$3"
+	version="${4:-}"
+	parent="${STATUS_FILE%/*}"
+	temporary="$STATUS_FILE.new.$$"
+	[ "$parent" != "$STATUS_FILE" ] || return 1
+	[ ! -L "$parent" ] || return 1
+	mkdir -p "$parent" 2>/dev/null || return 1
+	[ -d "$parent" ] && [ ! -L "$parent" ] || return 1
+	[ ! -L "$STATUS_FILE" ] || return 1
+	[ ! -L "$temporary" ] || return 1
+	(
+		umask 077
+		{
+			printf 'package=%s\n' "$PACKAGE"
+			printf 'last_result=%s\n' "$result"
+			printf 'last_version=%s\n' "$version"
+			printf 'last_attempt_epoch=%s\n' "$attempt_epoch"
+			printf 'last_success_epoch=%s\n' "$success_epoch"
+		} >"$temporary"
+	) 2>/dev/null || return 1
+	chmod 0600 "$temporary" 2>/dev/null || { rm -f "$temporary" 2>/dev/null || true; return 1; }
+	mv -f "$temporary" "$STATUS_FILE" 2>/dev/null || { rm -f "$temporary" 2>/dev/null || true; return 1; }
+}
+
+acquire_lock() {
+	parent="${LOCK_FILE%/*}"
+	[ "$parent" != "$LOCK_FILE" ] || return 1
+	[ ! -L "$parent" ] || return 1
+	mkdir -p "$parent" 2>/dev/null || return 1
+	[ -d "$parent" ] && [ ! -L "$parent" ] || return 1
+	[ ! -L "$LOCK_FILE" ] || return 1
+	command -v flock >/dev/null 2>&1 || {
+		log 'flock is unavailable; fast-agent-mcp ensure deferred'
+		return 1
+	}
+	exec 9>"$LOCK_FILE" || return 1
+	flock -n 9 || return 1
+}
+
+[ -f "$RUNTIME_ENV" ] && [ ! -L "$RUNTIME_ENV" ] && [ -r "$RUNTIME_ENV" ] || {
+	log 'runtime environment file is unavailable; fast-agent-mcp ensure deferred'
+	exit 0
+}
+. "$RUNTIME_ENV"
+
+case "${DATA_RUNTIME_STATE:-}" in
+	persistent)
+		DATA_RUNTIME_ROOT="${DATA_RUNTIME_ROOT:-/data}"
+		: "${UV_TOOL_DIR:=$DATA_RUNTIME_ROOT/uv/tools}"
+		: "${UV_TOOL_BIN_DIR:=$DATA_RUNTIME_ROOT/bin}"
+		: "${UV_CACHE_DIR:=$DATA_RUNTIME_ROOT/cache/uv}"
+		: "${UV_PYTHON_INSTALL_DIR:=$DATA_RUNTIME_ROOT/uv/python}"
+		;;
+	fallback)
+		DATA_RUNTIME_ROOT="${DATA_RUNTIME_ROOT:-/root}"
+		: "${UV_TOOL_DIR:=$DATA_RUNTIME_ROOT/.local/share/uv/tools}"
+		: "${UV_TOOL_BIN_DIR:=$DATA_RUNTIME_ROOT/.local/bin}"
+		: "${UV_CACHE_DIR:=$DATA_RUNTIME_ROOT/.cache/uv}"
+		: "${UV_PYTHON_INSTALL_DIR:=$DATA_RUNTIME_ROOT/.local/share/uv/python}"
+		;;
+	*)
+		log 'runtime storage is not ready; fast-agent-mcp ensure deferred'
+		exit 0
+		;;
+esac
+
+case "$DATA_RUNTIME_ROOT" in
+	/*) ;;
+	*)
+		log 'runtime root is not absolute; fast-agent-mcp ensure deferred'
+		exit 0
+		;;
+esac
+
+for path in "$UV_TOOL_DIR" "$UV_TOOL_BIN_DIR" "$UV_CACHE_DIR" "$UV_PYTHON_INSTALL_DIR"; do
+	case "$path" in
+		"$DATA_RUNTIME_ROOT"/*) ;;
+		*)
+			log "refusing path outside runtime root: $path"
+			exit 0
+			;;
+	esac
+done
+
+export UV_TOOL_DIR UV_TOOL_BIN_DIR UV_CACHE_DIR UV_PYTHON_INSTALL_DIR
+export UV_PYTHON_DOWNLOADS=never
+mkdir -p "$UV_TOOL_DIR" "$UV_TOOL_BIN_DIR" "$UV_CACHE_DIR" "$UV_PYTHON_INSTALL_DIR" 2>/dev/null || {
+	log 'could not create persistent uv tool directories'
+	exit 1
+}
+
+uv_bin=""
+if [ -n "$UV_BIN_OVERRIDE" ]; then
+	[ -x "$UV_BIN_OVERRIDE" ] && uv_bin="$UV_BIN_OVERRIDE"
+else
+	for candidate in "$DATA_RUNTIME_ROOT/agent-runtime/current/uv/uv" /opt/uv/uv; do
+		if [ -x "$candidate" ]; then
+			uv_bin="$candidate"
+			break
+		fi
+	done
+	if [ -z "$uv_bin" ]; then
+		uv_bin="$(command -v uv 2>/dev/null || true)"
+	fi
+fi
+
+attempt_epoch="$(now_epoch)"
+last_success_epoch="$(previous_success_epoch)"
+acquire_lock || exit 0
+
+if [ -z "$uv_bin" ] || [ ! -x "$uv_bin" ]; then
+	write_status failed "$attempt_epoch" "$last_success_epoch" "" || true
+	log 'uv binary is unavailable; fast-agent-mcp ensure failed'
+	exit 1
+fi
+
+ready=0
+attempt=0
+while [ "$attempt" -lt "$MAX_ATTEMPTS" ]; do
+	if ip route show table main default 2>/dev/null | grep -q '^default '; then
+		ready=1
+		break
+	fi
+	attempt=$((attempt + 1))
+	sleep "$SLEEP_SECONDS"
+done
+[ "$ready" -eq 1 ] || {
+	write_status deferred-wan "$attempt_epoch" "$last_success_epoch" "" || true
+	log 'WAN was not ready; fast-agent-mcp ensure deferred'
+	exit 0
+}
+
+if "$uv_bin" tool install -U --python 3.13 "$PACKAGE" >"$LOG_FILE" 2>&1; then
+	if [ ! -x "$UV_TOOL_BIN_DIR/fast-agent-mcp" ]; then
+		write_status failed "$attempt_epoch" "$last_success_epoch" "" || true
+		log "uv reported success but $UV_TOOL_BIN_DIR/fast-agent-mcp is missing"
+		exit 1
+	fi
+	version="$("$uv_bin" tool list 2>/dev/null | awk -v pkg="$PACKAGE" '$1 == pkg { print $2; exit }')"
+	success_epoch="$(now_epoch)"
+	write_status success "$attempt_epoch" "$success_epoch" "$version" || true
+	log "installed latest $PACKAGE ${version:-unknown} in $UV_TOOL_DIR"
+	exit 0
+fi
+
+write_status failed "$attempt_epoch" "$last_success_epoch" "" || true
+log "uv tool install -U $PACKAGE failed; preserving existing installation"
+exit 1

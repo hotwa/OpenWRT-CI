@@ -193,13 +193,13 @@ overlay_available_kib() { df -Pk "$OVERLAY_ROOT" 2>/dev/null | awk 'NR > 1 && NF
 
 prepare_persistent_root() {
 	mkdir -p "$DATA_ROOT/cache/npm" "$DATA_ROOT/cache/pnpm" "$DATA_ROOT/cache/corepack" "$DATA_ROOT/cache/uv" \
-		"$DATA_ROOT/uv/tools" "$DATA_ROOT/uv/python" "$DATA_ROOT/pi" "$DATA_ROOT/data" "$DATA_ROOT/config" "$DATA_ROOT/tmp" || return 1
+		"$DATA_ROOT/uv/tools" "$DATA_ROOT/uv/python" "$DATA_ROOT/bin" "$DATA_ROOT/pi" "$DATA_ROOT/data" "$DATA_ROOT/config" "$DATA_ROOT/tmp" || return 1
 	chmod 700 "$DATA_ROOT/cache" "$DATA_ROOT/data" "$DATA_ROOT/config" "$DATA_ROOT/tmp" 2>/dev/null || true
 }
 
 prepare_fallback_root() {
 	mkdir -p "$FALLBACK_ROOT/.npm" "$FALLBACK_ROOT/.cache/pnpm" "$FALLBACK_ROOT/.cache/corepack" "$FALLBACK_ROOT/.cache/uv" \
-		"$FALLBACK_ROOT/.local/share/uv/tools" "$FALLBACK_ROOT/.local/share/uv/python" "$FALLBACK_ROOT/.pi" \
+		"$FALLBACK_ROOT/.local/share/uv/tools" "$FALLBACK_ROOT/.local/share/uv/python" "$FALLBACK_ROOT/.local/bin" "$FALLBACK_ROOT/.pi" \
 		"$FALLBACK_ROOT/.local/share" "$FALLBACK_ROOT/.config" || return 1
 	chmod 700 "$FALLBACK_ROOT/.cache" "$FALLBACK_ROOT/.local/share" "$FALLBACK_ROOT/.config" 2>/dev/null || true
 }
@@ -218,12 +218,12 @@ write_state() {
 			persistent)
 				printf 'XDG_CACHE_HOME=%s/cache\nXDG_DATA_HOME=%s/data\nXDG_CONFIG_HOME=%s/config\nTMPDIR=%s/tmp\n' "$DATA_ROOT" "$DATA_ROOT" "$DATA_ROOT" "$DATA_ROOT"
 				printf 'NPM_CONFIG_CACHE=%s/cache/npm\nnpm_config_cache=%s/cache/npm\nPNPM_HOME=%s/cache/pnpm\nPNPM_STORE_DIR=%s/cache/pnpm\nCOREPACK_HOME=%s/cache/corepack\n' "$DATA_ROOT" "$DATA_ROOT" "$DATA_ROOT" "$DATA_ROOT" "$DATA_ROOT"
-				printf 'UV_CACHE_DIR=%s/cache/uv\nUV_TOOL_DIR=%s/uv/tools\nUV_PYTHON_INSTALL_DIR=%s/uv/python\nPI_HOME=%s/pi\n' "$DATA_ROOT" "$DATA_ROOT" "$DATA_ROOT" "$DATA_ROOT"
+				printf 'UV_CACHE_DIR=%s/cache/uv\nUV_TOOL_DIR=%s/uv/tools\nUV_TOOL_BIN_DIR=%s/bin\nUV_PYTHON_INSTALL_DIR=%s/uv/python\nPI_HOME=%s/pi\n' "$DATA_ROOT" "$DATA_ROOT" "$DATA_ROOT" "$DATA_ROOT" "$DATA_ROOT"
 				;;
 			fallback)
 				printf 'XDG_CACHE_HOME=%s/.cache\nXDG_DATA_HOME=%s/.local/share\nXDG_CONFIG_HOME=%s/.config\nTMPDIR=/tmp\n' "$FALLBACK_ROOT" "$FALLBACK_ROOT" "$FALLBACK_ROOT"
 				printf 'NPM_CONFIG_CACHE=%s/.npm\nnpm_config_cache=%s/.npm\nPNPM_HOME=%s/.cache/pnpm\nPNPM_STORE_DIR=%s/.cache/pnpm\nCOREPACK_HOME=%s/.cache/corepack\n' "$FALLBACK_ROOT" "$FALLBACK_ROOT" "$FALLBACK_ROOT" "$FALLBACK_ROOT" "$FALLBACK_ROOT"
-				printf 'UV_CACHE_DIR=%s/.cache/uv\nUV_TOOL_DIR=%s/.local/share/uv/tools\nUV_PYTHON_INSTALL_DIR=%s/.local/share/uv/python\nPI_HOME=%s/.pi\n' "$FALLBACK_ROOT" "$FALLBACK_ROOT" "$FALLBACK_ROOT" "$FALLBACK_ROOT"
+				printf 'UV_CACHE_DIR=%s/.cache/uv\nUV_TOOL_DIR=%s/.local/share/uv/tools\nUV_TOOL_BIN_DIR=%s/.local/bin\nUV_PYTHON_INSTALL_DIR=%s/.local/share/uv/python\nPI_HOME=%s/.pi\n' "$FALLBACK_ROOT" "$FALLBACK_ROOT" "$FALLBACK_ROOT" "$FALLBACK_ROOT" "$FALLBACK_ROOT"
 				;;
 			emergency)
 				# Do not create cache directories while overlay capacity is critical.

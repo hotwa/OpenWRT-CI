@@ -933,6 +933,10 @@ jobs:
           cp -f ./files/etc/uci-defaults/98-provision-emmc-data ./wrt/files/etc/uci-defaults/98-provision-emmc-data
           cp -f ./files/etc/uci-defaults/99-auto-mount-data ./wrt/files/etc/uci-defaults/99-auto-mount-data
           cp -f ./files/etc/uci-defaults/99-enable-data-runtime ./wrt/files/etc/uci-defaults/99-enable-data-runtime
+          cp -f ./files/usr/sbin/fast-agent-mcp-ensure ./wrt/files/usr/sbin/fast-agent-mcp-ensure
+          cp -f ./files/etc/init.d/fast-agent-mcp ./wrt/files/etc/init.d/fast-agent-mcp
+          cp -f ./files/etc/hotplug.d/iface/99-fast-agent-mcp ./wrt/files/etc/hotplug.d/iface/99-fast-agent-mcp
+          cp -f ./files/etc/uci-defaults/99-enable-fast-agent-mcp ./wrt/files/etc/uci-defaults/99-enable-fast-agent-mcp
           # First-boot defaults can be interrupted after GPT creation but
           # before mkfs. Install the same reviewed workers under stable names
           # so an enabled init service can resume only that pending marker.
@@ -1015,7 +1019,11 @@ jobs:
             ./wrt/files/usr/sbin/multica-pi-cli \
             ./wrt/files/usr/sbin/multica-opencode-cli \
             ./wrt/files/usr/sbin/openwrt-ci-health \
-            ./wrt/files/usr/sbin/openwrt-upgrade-space
+            ./wrt/files/usr/sbin/openwrt-upgrade-space \
+            ./wrt/files/usr/sbin/fast-agent-mcp-ensure \
+            ./wrt/files/etc/init.d/fast-agent-mcp \
+            ./wrt/files/etc/hotplug.d/iface/99-fast-agent-mcp \
+            ./wrt/files/etc/uci-defaults/99-enable-fast-agent-mcp
           ln -sf ../init.d/upgrade-tmp-capacity ./wrt/files/etc/rc.d/S08upgrade-tmp-capacity
           grep -q '^START=99$' ./wrt/files/etc/init.d/nikki-dns-failopen || {
             echo "ERROR: nikki-dns-failopen must use START=99" >&2

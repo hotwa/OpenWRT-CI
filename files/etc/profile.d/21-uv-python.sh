@@ -6,8 +6,8 @@
 case "${DATA_RUNTIME_STATE:-}:${DATA_RUNTIME_ROOT:-}" in
 	persistent:/data|fallback:/root)
 		# uv is a child process; export before discovery, not only in profile 99.
-		export UV_CACHE_DIR UV_TOOL_DIR UV_PYTHON_INSTALL_DIR ;;
-	*) unset UV_CACHE_DIR UV_TOOL_DIR UV_PYTHON_INSTALL_DIR ;;
+		export UV_CACHE_DIR UV_TOOL_DIR UV_TOOL_BIN_DIR UV_PYTHON_INSTALL_DIR ;;
+	*) unset UV_CACHE_DIR UV_TOOL_DIR UV_TOOL_BIN_DIR UV_PYTHON_INSTALL_DIR ;;
 esac
 UV_RUNTIME_ROOT=/opt/uv
 if [ "${DATA_RUNTIME_STATE:-}" = persistent ] && [ "${DATA_RUNTIME_ROOT:-}" = /data ] && [ -x /data/agent-runtime/current/uv/uv ]; then
