@@ -16,10 +16,11 @@ grep -qx '  DEPENDS:=+luci-compat +luci-lua-runtime +luci-lib-nixio +luci-lib-js
 test -f "$PATCH"
 
 # If upstream tarball is available, replay patch and run full Lua 5.1 unit tests
-if [ -f /tmp/pico-upstream/tarballs/luci-app-picoclaw.tar.gz ]; then
+TARBALL="${LUCI_PICOCLAW_TARBALL:-/tmp/pico-upstream/tarballs/luci-app-picoclaw.tar.gz}"
+if [ -f "$TARBALL" ]; then
   TMP="$(mktemp -d)"
   trap 'rm -rf "$TMP"' EXIT
-  tar -xzf /tmp/pico-upstream/tarballs/luci-app-picoclaw.tar.gz -C "$TMP"
+  tar -xzf "$TARBALL" -C "$TMP"
   SRC="$TMP/luci-app-picoclaw-1.2.1"
   patch -p1 -i "$PATCH" -d "$SRC" >/dev/null
   LUA_FILE="$SRC/luci/controller/picoclaw.lua"
@@ -354,9 +355,15 @@ assert(not mock_rendered.ctx.config_content:find("REAL-SECRET-123", 1, true))
 
 print("OK: Lua 5.1 unit tests passed (CSRF, disabled actions, masking/restore, unknown fields, rollback, spool chat, uninstalled render)")
 LUA
+  grep -q 'require("nixio.fs")' "$LUA_FILE"
+  grep -q '"authorization"' "$LUA_FILE"
+  ! grep -q ':writeall(' "$LUA_FILE"
+  ! grep -q 'nixio\.open(tmp, flags, mode_octal' "$LUA_FILE"
 fi
 
-grep -q 'require("nixio.fs")' "$LUA_FILE"
-! grep -q ':writeall(' "$LUA_FILE"
-! grep -q 'nixio\.open(tmp, flags, mode_octal' "$LUA_FILE"
+# Always enforce key hardening invariants directly on the committed patch (CI has no /tmp tarball)
+grep -q '^+require("nixio\.fs")$' "$PATCH"
+grep -q '"authorization"' "$PATCH"
+! grep -q '^+.*:writeall(' "$PATCH"
+! grep -q '^+.*nixio\.open(tmp, flags, mode_octal' "$PATCH"
 echo "PASS: test_luci_app_picoclaw_package.sh"
