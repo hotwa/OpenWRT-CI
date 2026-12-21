@@ -20,7 +20,8 @@ for radio in $(uci -q show wireless | sed -n 's/^wireless\.\([^.]*\)=wifi-device
     uci -q delete "wireless.$radio.htmode" || true
     uci -q delete "wireless.$radio.require_mode" || true
     uci set "wireless.$radio.legacy_rates=1"
-    uci set "wireless.$radio.country=CN"
+    # ath11k self-managed PHY reports US; ucode wifi-scripts requires a matching country.
+    uci set "wireless.$radio.country=US"
     uci set "wireless.$radio.channel=6"
     uci set "wireless.$radio.cell_density=0"
     for iface in $(uci -q show wireless | sed -n 's/^wireless\.\([^.]*\)=wifi-iface$/\1/p'); do

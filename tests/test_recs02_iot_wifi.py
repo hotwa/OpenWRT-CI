@@ -82,7 +82,7 @@ class WifiTests(unittest.TestCase):
             result=self.run_hook(); self.assertEqual(result.returncode,0,result.stderr)
             self.assertNotIn(self.key.read_text(),result.stdout+result.stderr)
             for radio in ('radio7','radio9'):
-                for k,v in {'ieee80211n':'0','ieee80211ax':'0','ieee80211d':'0','legacy_rates':'1','channel':'6','country':'CN','disabled':'0'}.items():
+                for k,v in {'ieee80211n':'0','ieee80211ax':'0','ieee80211d':'0','legacy_rates':'1','channel':'6','country':'US','disabled':'0'}.items():
                     self.assertEqual(self.uci('get','wireless.'+radio+'.'+k),v)
                 for option in ('htmode','require_mode'):
                     p=subprocess.run([str(self.b/'uci'),'-q','get','wireless.'+radio+'.'+option],env=self.env,capture_output=True)
