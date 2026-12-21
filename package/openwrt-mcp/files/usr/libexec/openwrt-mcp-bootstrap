@@ -2,9 +2,11 @@
 # Idempotent first-boot pairing helper for local Pi and PicoClaw clients.
 #  - refuses to run unless /data is a mounted ext4/f2fs block device
 #  - waits briefly for loopback http://127.0.0.1:8730/health
+#  - uses shared lock /var/run/picoclaw-config.lock (with stale PID reclaim)
+#  - checks exact JSON server keys rather than full-text grep
+#  - uses lstat non-symlink checks and O_CREAT|O_EXCL (flag: "wx") writes
 #  - mints per-device Bearer tokens locally (0600); never prints token values
 #  - keeps zero standing policies (read-only ubus_list only by default)
-#  - preserves existing unrelated MCP servers and config fields
 set -eu
 
 DATA_ROOT="${OPENWRT_MCP_DATA_ROOT:-/data}"
@@ -25,6 +27,8 @@ CURL_BIN="${OPENWRT_MCP_CURL_BIN:-curl}"
 AUTO_PAIR_PI="${OPENWRT_MCP_AUTO_PAIR_PI:-}"
 AUTO_PAIR_PICOCLAW="${OPENWRT_MCP_AUTO_PAIR_PICOCLAW:-}"
 RESTART_PICOCLAW="${OPENWRT_MCP_RESTART_PICOCLAW:-1}"
+LOCK_DIR="${OPENWRT_MCP_PICOCLAW_LOCK:-/var/run/picoclaw-config.lock}"
+LOCK_WAIT="${OPENWRT_MCP_LOCK_WAIT:-15}"
 
 PATH="/data/agent-runtime/current/node/bin:/data/agent-runtime/current/bin:/data/node/bin:/opt/node/bin:$PATH"
 export PATH
@@ -55,6 +59,59 @@ read_uci_flag() {
 	printf '%s' "$val"
 }
 
+acquire_lock() {
+	mkdir -p "${LOCK_DIR%/*}" 2>/dev/null || true
+	waited=0
+	while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+		if [ -f "$LOCK_DIR/pid" ]; then
+			old_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+			case "$old_pid" in
+				''|*[!0-9]*) rm -rf "$LOCK_DIR" 2>/dev/null || true; continue ;;
+				*)
+					if ! kill -0 "$old_pid" 2>/dev/null; then
+						log "reclaiming stale config lock (dead pid $old_pid)"
+						rm -rf "$LOCK_DIR" 2>/dev/null || true
+						continue
+					fi
+					;;
+			esac
+		fi
+		[ "$waited" -ge "$LOCK_WAIT" ] && { log "config lock busy after ${LOCK_WAIT}s; skipping bootstrap"; return 1; }
+		sleep 1
+		waited=$((waited + 1))
+	done
+	printf '%s\n' "$$" > "$LOCK_DIR/pid"
+	trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM
+}
+
+json_has_mcp_server() {
+	file="$1"
+	key="$2"
+	[ -f "$file" ] && [ ! -L "$file" ] || return 1
+	if command -v node >/dev/null 2>&1; then
+		node -e '
+const fs = require("fs");
+const [p, key] = process.argv.slice(1);
+try {
+  const d = JSON.parse(fs.readFileSync(p, "utf8"));
+  const found = Boolean(
+    d && (
+      (d.tools && d.tools.mcp && d.tools.mcp.servers && Object.prototype.hasOwnProperty.call(d.tools.mcp.servers, key)) ||
+      (d.mcpServers && Object.prototype.hasOwnProperty.call(d.mcpServers, key)) ||
+      (d.servers && Object.prototype.hasOwnProperty.call(d.servers, key)) ||
+      Object.prototype.hasOwnProperty.call(d, key)
+    )
+  );
+  process.exit(found ? 0 : 1);
+} catch (_) {
+  process.exit(1);
+}
+' "$file" "$key" 2>/dev/null
+	else
+		grep -q ""$key"[[:space:]]*:" "$file" 2>/dev/null
+	fi
+}
+
 [ -n "$AUTO_PAIR_PI" ] || AUTO_PAIR_PI="$(read_uci_flag auto_pair_pi 1)"
 [ -n "$AUTO_PAIR_PICOCLAW" ] || AUTO_PAIR_PICOCLAW="$(read_uci_flag auto_pair_picoclaw 1)"
 
@@ -76,7 +133,6 @@ mint_or_read_token() {
 	tfile="$CRED_DIR/${client}.token"
 	if [ -s "$tfile" ] && [ ! -L "$tfile" ]; then
 		chmod 0600 "$tfile" 2>/dev/null || true
-		cat "$tfile"
 		return 0
 	fi
 	if "$CTL_BIN" clients 2>/dev/null | grep -qx "$client"; then
@@ -88,15 +144,17 @@ mint_or_read_token() {
 	unset pair_out
 	[ -n "$tok" ] || { log "failed to mint token for '$client'"; return 1; }
 	tmp="$tfile.tmp.$$"
-	(umask 077; printf '%s\n' "$tok" > "$tmp")
+	rm -f "$tmp"
+	(umask 077; set -C; printf '%s\n' "$tok" > "$tmp")
+	unset tok
 	chmod 0600 "$tmp"
 	mv "$tmp" "$tfile"
-	printf '%s' "$tok"
+	return 0
 }
 
 # 1) Local Pi pairing (keeps existing mcp.json servers untouched; zero policy)
 if [ "$AUTO_PAIR_PI" = "1" ] && { [ -d "$PI_AGENT_DIR" ] || command -v pi >/dev/null 2>&1; }; then
-	if [ ! -f "$PI_AGENT_DIR/mcp.json" ] || ! grep -q '"openwrt-mcp"' "$PI_AGENT_DIR/mcp.json" 2>/dev/null; then
+	if ! json_has_mcp_server "$PI_AGENT_DIR/mcp.json" openwrt-mcp; then
 		if [ -x "$PI_PAIR_BIN" ] && command -v pi >/dev/null 2>&1; then
 			"$PI_PAIR_BIN" pi-local >/dev/null 2>&1 && log "paired local Pi client 'pi-local' (0 policies)" || true
 		else
@@ -108,15 +166,15 @@ fi
 # 2) Local PicoClaw injection (only when picoclaw binary + config exist; zero policy)
 if [ "$AUTO_PAIR_PICOCLAW" = "1" ] && [ -x "$PICOCLAW_BIN" ] && [ -f "$PICOCLAW_CONF" ] && [ ! -L "$PICOCLAW_CONF" ]; then
 	if command -v node >/dev/null 2>&1; then
-		if ! grep -q '"openwrt-mcp"' "$PICOCLAW_CONF" 2>/dev/null; then
-			if tok="$(mint_or_read_token picoclaw)"; then
+		acquire_lock || exit 0
+		if ! json_has_mcp_server "$PICOCLAW_CONF" openwrt-mcp; then
+			if mint_or_read_token picoclaw; then
 				tok_file="$CRED_DIR/picoclaw.token"
-				unset tok
 				if node -e '
 const fs = require("fs");
-const confPath = process.argv[1];
-const tokPath = process.argv[2];
-const mcpUrl = process.argv[3];
+const [confPath, tokPath, mcpUrl] = process.argv.slice(1);
+if (!fs.lstatSync(confPath).isFile()) process.exit(1);
+if (!fs.lstatSync(tokPath).isFile()) process.exit(1);
 const tok = fs.readFileSync(tokPath, "utf8").trim();
 if (!tok) process.exit(1);
 const d = JSON.parse(fs.readFileSync(confPath, "utf8"));
@@ -124,7 +182,7 @@ d.tools = (d.tools && typeof d.tools === "object") ? d.tools : {};
 d.tools.mcp = (d.tools.mcp && typeof d.tools.mcp === "object") ? d.tools.mcp : {};
 d.tools.mcp.enabled = true;
 d.tools.mcp.servers = (d.tools.mcp.servers && typeof d.tools.mcp.servers === "object") ? d.tools.mcp.servers : {};
-if (!d.tools.mcp.servers["openwrt-mcp"]) {
+if (!Object.prototype.hasOwnProperty.call(d.tools.mcp.servers, "openwrt-mcp")) {
   d.tools.mcp.servers["openwrt-mcp"] = {
     enabled: true,
     deferred: false,
@@ -134,8 +192,13 @@ if (!d.tools.mcp.servers["openwrt-mcp"]) {
     headers: { Authorization: "Bearer " + tok }
   };
   const tmp = confPath + ".tmp." + process.pid;
-  fs.writeFileSync(tmp, JSON.stringify(d, null, 2) + "\n", { mode: 0o600 });
-  fs.renameSync(tmp, confPath);
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(d, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    fs.renameSync(tmp, confPath);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (_) {}
+    process.exit(1);
+  }
 }
 ' "$PICOCLAW_CONF" "$tok_file" "$MCP_URL" 2>/dev/null; then
 					owner_spec="$(awk -F: '$1 == "picoclaw" { print $3 ":" $4; exit }' "$ETC_DIR/passwd" 2>/dev/null || true)"

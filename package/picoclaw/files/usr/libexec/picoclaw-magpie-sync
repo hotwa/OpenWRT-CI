@@ -3,6 +3,7 @@
 # PicoClaw's model_list using the non-secret placeholder key 'local-no-key'.
 #  - refuses non-loopback Magpie URLs
 #  - refuses unmounted /data or symlinked config files
+#  - acquires shared lock /var/run/picoclaw-config.lock (with stale PID reclaim)
 #  - never overwrites existing model entries or API keys
 #  - sets agents.defaults.model_name to 'magpie-automodel' (or first synced
 #    model) only when model_name is currently empty
@@ -17,6 +18,8 @@ PICOCLAW_BIN="${PICOCLAW_BIN:-/usr/bin/picoclaw}"
 MAGPIE_URL="${PICOCLAW_MAGPIE_URL:-http://127.0.0.1:3425/v1}"
 CURL_BIN="${PICOCLAW_CURL_BIN:-curl}"
 DEFAULT_UID="${PICOCLAW_DEFAULT_UID:-65530}"
+LOCK_DIR="${PICOCLAW_CONFIG_LOCK:-/var/run/picoclaw-config.lock}"
+LOCK_WAIT="${PICOCLAW_LOCK_WAIT:-15}"
 
 PATH="/data/agent-runtime/current/node/bin:/data/agent-runtime/current/bin:/data/node/bin:/opt/node/bin:$PATH"
 export PATH
@@ -35,6 +38,31 @@ data_mounted() {
 	awk -v target="$DATA_ROOT" '$2 == target && $1 ~ /^\/dev\// && $3 ~ /^(ext4|f2fs)$/ { found = 1 } END { exit !found }' "$PROC_MOUNTS" 2>/dev/null
 }
 
+acquire_lock() {
+	mkdir -p "${LOCK_DIR%/*}" 2>/dev/null || true
+	waited=0
+	while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+		if [ -f "$LOCK_DIR/pid" ]; then
+			old_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+			case "$old_pid" in
+				''|*[!0-9]*) rm -rf "$LOCK_DIR" 2>/dev/null || true; continue ;;
+				*)
+					if ! kill -0 "$old_pid" 2>/dev/null; then
+						log "reclaiming stale config lock (dead pid $old_pid)"
+						rm -rf "$LOCK_DIR" 2>/dev/null || true
+						continue
+					fi
+					;;
+			esac
+		fi
+		[ "$waited" -ge "$LOCK_WAIT" ] && { log "config lock busy after ${LOCK_WAIT}s; skipping sync"; return 1; }
+		sleep 1
+		waited=$((waited + 1))
+	done
+	printf '%s\n' "$$" > "$LOCK_DIR/pid"
+	trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM
+}
+
 data_mounted || { log "data partition not mounted; skipping magpie sync"; exit 0; }
 [ -f "$CONF_FILE" ] && [ ! -L "$CONF_FILE" ] || { log "config missing or symlinked: $CONF_FILE"; exit 0; }
 [ -x "$PICOCLAW_BIN" ] || { log "picoclaw binary missing: $PICOCLAW_BIN"; exit 0; }
@@ -42,6 +70,8 @@ data_mounted || { log "data partition not mounted; skipping magpie sync"; exit 0
 models_url="${MAGPIE_URL%/}/models"
 models_json="$("$CURL_BIN" -fsS --max-time 3 "$models_url" 2>/dev/null || true)"
 [ -n "$models_json" ] || { log "magpie endpoint unreachable at $models_url; skipping sync"; exit 0; }
+
+acquire_lock || exit 0
 
 if command -v node >/dev/null 2>&1; then
 	model_ids="$(printf '%s' "$models_json" | node -e '

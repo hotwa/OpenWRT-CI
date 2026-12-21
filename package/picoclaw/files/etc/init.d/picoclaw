@@ -51,6 +51,15 @@ start_service() {
 			/usr/libexec/picoclaw-magpie-sync || true
 	fi
 
+	# Handle clean-/data first boot where openwrt-mcp (START=95) ran before
+	# picoclaw-prepare created config.json. Bounded wait keeps boot responsive.
+	if [ -x /usr/libexec/openwrt-mcp-bootstrap ]; then
+		OPENWRT_MCP_PICOCLAW_CONF="$conf" \
+		OPENWRT_MCP_RESTART_PICOCLAW=0 \
+		OPENWRT_MCP_HEALTH_WAIT=10 \
+			/usr/libexec/openwrt-mcp-bootstrap >/dev/null 2>&1 || true
+	fi
+
 	[ -f "$conf" ] || { log "no config at $conf; fail-closed (not starting)"; return 0; }
 	[ ! -L "$conf" ] || { log "refusing symlinked config: $conf"; return 0; }
 

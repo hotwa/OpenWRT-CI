@@ -12,6 +12,9 @@ grep -q 'GoPackage/Package/Install/Bin' "$PKG/Makefile"
 grep -q 'GO_ARCH_DEPENDS' "$PKG/Makefile"
 grep -q '+ubus +ubox +uci' "$PKG/Makefile"
 grep -q 'openwrt-mcp-bootstrap' "$PKG/Makefile"
+grep -q 'picoclaw-config.lock' "$PKG/files/usr/libexec/openwrt-mcp-bootstrap"
+grep -q 'flag: "wx"' "$PKG/files/usr/libexec/openwrt-mcp-bootstrap"
+grep -q 'lstatSync(tokPath)' "$PKG/files/usr/libexec/openwrt-mcp-bootstrap"
 
 for f in \
   "$PKG/files/etc/init.d/openwrt-mcp" \
@@ -98,7 +101,7 @@ fi
 # Test bootstrap idempotently injects openwrt-mcp into PicoClaw config without leaking token or clobbering other servers
 if command -v node >/dev/null 2>&1; then
   mkdir -p "$TMP/data/agents/picoclaw/config" "$TMP/data/pi/agent"
-  printf '{"keep_field":1,"tools":{"mcp":{"enabled":false,"servers":{"other":{"type":"stdio","command":"/bin/true"}}}}}\n' > "$TMP/data/agents/picoclaw/config/config.json"
+  printf '{"keep_field":"note mentions openwrt-mcp decoy","tools":{"mcp":{"enabled":false,"servers":{"other":{"type":"stdio","command":"/bin/true"}}}}}\n' > "$TMP/data/agents/picoclaw/config/config.json"
   touch "$TMP/mock-picoclaw-bin" && chmod +x "$TMP/mock-picoclaw-bin"
   cat <<'MOCK' > "$TMP/mock-curl"
 #!/bin/sh
@@ -116,6 +119,8 @@ MOCK
   chmod +x "$TMP/mock-curl" "$TMP/mock-ctl"
   export CLIENTS_FILE="$TMP/clients.txt"
   : > "$CLIENTS_FILE"
+  mkdir -p "$TMP/pico-cfg.lock"
+  printf "999999\n" > "$TMP/pico-cfg.lock/pid"
   out="$(PATH="$TEST_PATH" OPENWRT_MCP_DATA_ROOT="$TMP/data" \
     OPENWRT_MCP_PROC_MOUNTS="$TMP/mounts.ok" \
     OPENWRT_MCP_ETC_DIR="$TMP/etc" \
@@ -127,12 +132,13 @@ MOCK
     OPENWRT_MCP_AUTO_PAIR_PI=0 \
     OPENWRT_MCP_AUTO_PAIR_PICOCLAW=1 \
     OPENWRT_MCP_RESTART_PICOCLAW=0 \
+    OPENWRT_MCP_PICOCLAW_LOCK="$TMP/pico-cfg.lock" \
     OPENWRT_MCP_HEALTH_WAIT=0 \
     "$PKG/files/usr/libexec/openwrt-mcp-bootstrap" 2>&1)"
   ! printf '%s' "$out" | grep -q 'MOCKTOK_'
   [ "$(stat -c '%a' "$TMP/data/agents/openwrt-mcp/credentials/picoclaw.token")" = "600" ]
   [ "$(stat -c '%a' "$TMP/data/agents/picoclaw/config/config.json")" = "600" ]
-  jq -e '.keep_field == 1 and .tools.mcp.enabled == true and .tools.mcp.servers.other.command == "/bin/true" and .tools.mcp.servers["openwrt-mcp"].type == "http" and (.tools.mcp.servers["openwrt-mcp"].headers.Authorization | startswith("Bearer MOCKTOK_"))' \
+  jq -e '.keep_field == "note mentions openwrt-mcp decoy" and .tools.mcp.enabled == true and .tools.mcp.servers.other.command == "/bin/true" and .tools.mcp.servers["openwrt-mcp"].type == "http" and (.tools.mcp.servers["openwrt-mcp"].headers.Authorization | startswith("Bearer MOCKTOK_"))' \
     "$TMP/data/agents/picoclaw/config/config.json" >/dev/null
   # Re-run must not mint a second pairing
   PATH="$TEST_PATH" OPENWRT_MCP_DATA_ROOT="$TMP/data" \
@@ -146,6 +152,7 @@ MOCK
     OPENWRT_MCP_AUTO_PAIR_PI=0 \
     OPENWRT_MCP_AUTO_PAIR_PICOCLAW=1 \
     OPENWRT_MCP_RESTART_PICOCLAW=0 \
+    OPENWRT_MCP_PICOCLAW_LOCK="$TMP/pico-cfg.lock" \
     OPENWRT_MCP_HEALTH_WAIT=0 \
     "$PKG/files/usr/libexec/openwrt-mcp-bootstrap"
   [ "$(grep -c '^picoclaw$' "$CLIENTS_FILE")" -eq 1 ]

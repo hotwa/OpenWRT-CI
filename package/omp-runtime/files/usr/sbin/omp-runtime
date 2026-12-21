@@ -2,6 +2,8 @@
 # Device-side manager for the pinned oh-my-pi (omp) single binary.
 # Mirrors opencode-runtime:
 #  - refuses any write when /data is not a mounted ext4/f2fs block device
+#  - stale PID lock reclamation on SIGKILL leftovers
+#  - resumable download (.omp.part with curl -C -) for the ~306 MiB musl binary
 #  - verifies pinned SHA-256 before atomic activation under /data/omp/current
 #  - maintains /root/.omp -> /data/omp without overwriting a real directory
 #  - seeds /data/omp/agent/models.yml once; never overwrites user config
@@ -77,6 +79,37 @@ sha256_file() {
 	fi
 }
 
+acquire_lock() {
+	mkdir -p "${LOCK_DIR%/*}"
+	if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+		if [ -f "$LOCK_DIR/pid" ]; then
+			old_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+			case "$old_pid" in
+				''|*[!0-9]*)
+					log "reclaiming corrupted omp-runtime lock"
+					rm -rf "$LOCK_DIR" 2>/dev/null || true
+					mkdir "$LOCK_DIR" 2>/dev/null || { log "another omp-runtime install is already running"; return 1; }
+					;;
+				*)
+					if ! kill -0 "$old_pid" 2>/dev/null; then
+						log "reclaiming stale omp-runtime lock (dead pid $old_pid)"
+						rm -rf "$LOCK_DIR" 2>/dev/null || true
+						mkdir "$LOCK_DIR" 2>/dev/null || { log "another omp-runtime install is already running"; return 1; }
+					else
+						log "another omp-runtime install is already running (pid $old_pid)"
+						return 1
+					fi
+					;;
+			esac
+		else
+			log "another omp-runtime install is already running"
+			return 1
+		fi
+	fi
+	printf '%s\n' "$$" > "$LOCK_DIR/pid"
+	trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM
+}
+
 install_once() {
 	[ "$ENABLED" = "1" ] || { log "omp-runtime disabled by UCI"; return 0; }
 	prepare_dirs_and_links || return 1
@@ -92,26 +125,20 @@ install_once() {
 		log "existing $target_bin hash mismatch; re-downloading"
 	fi
 
-	mkdir -p "${LOCK_DIR%/*}"
-	if ! mkdir "$LOCK_DIR" 2>/dev/null; then
-		log "another omp-runtime install is already running"
-		return 1
-	fi
-	trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM
+	acquire_lock || return 1
 
 	mkdir -p "$target_dir"
-	tmp_bin="$target_dir/.omp.tmp.$$"
-	rm -f "$tmp_bin"
-	log "downloading omp $OMP_VERSION from $OMP_URL"
-	"$CURL_BIN" -fL --connect-timeout 15 --retry 2 -o "$tmp_bin" "$OMP_URL" || {
-		rm -f "$tmp_bin"
-		log "download failed for $OMP_URL"
+	tmp_bin="$target_dir/.omp.part"
+	[ ! -L "$tmp_bin" ] || { rm -f "$tmp_bin"; log "removed unexpected symlink at $tmp_bin"; }
+	log "downloading omp $OMP_VERSION from $OMP_URL (resumable)"
+	"$CURL_BIN" -fL -C - --connect-timeout 15 --retry 2 -o "$tmp_bin" "$OMP_URL" || {
+		log "download failed for $OMP_URL (partial file kept for resume)"
 		return 1
 	}
 	got_hash="$(sha256_file "$tmp_bin")"
 	if [ "$got_hash" != "$OMP_SHA256" ]; then
 		rm -f "$tmp_bin"
-		log "SHA-256 mismatch (expected $OMP_SHA256, got $got_hash); refusing to install"
+		log "SHA-256 mismatch (expected $OMP_SHA256, got $got_hash); removed partial file and refusing to install"
 		return 1
 	fi
 	chmod 0755 "$tmp_bin"

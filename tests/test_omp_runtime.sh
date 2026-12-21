@@ -12,6 +12,8 @@ grep -q "option sha256 '5cdf7ada1f740daa840b324d1bc2d4b81719ce5d02df8fbacbd612af
 grep -q 'local-no-key' "$PKG/files/etc/omp/models.yml"
 ! grep -Eq '^export PI_CODING_AGENT_DIR' "$PKG/files/etc/profile.d/27-omp.sh" "$PKG/files/usr/bin/omp"
 grep -q '/data/omp' "$PKG/files/lib/upgrade/keep.d/omp-runtime"
+grep -q -- '-C -' "$PKG/files/usr/sbin/omp-runtime"
+grep -q 'reclaiming stale omp-runtime lock' "$PKG/files/usr/sbin/omp-runtime"
 
 for f in \
   "$PKG/files/usr/sbin/omp-runtime" \
@@ -68,6 +70,8 @@ if OMP_DATA_ROOT="$TMP/data" OMP_PROC_MOUNTS="$TMP/mounts.ok" OMP_ROOT_HOME="$TM
 fi
 [ ! -e "$TMP/data/omp/current/omp" ]
 
+mkdir -p "$TMP/omp.lock"
+printf "999999\n" > "$TMP/omp.lock/pid"
 # 3) Matching SHA-256 installs cleanly, creates /root/.omp symlink, seeds models.yml idempotently
 OMP_DATA_ROOT="$TMP/data" OMP_PROC_MOUNTS="$TMP/mounts.ok" OMP_ROOT_HOME="$TMP/root" \
   OMP_SEED_MODELS="$PKG/files/etc/omp/models.yml" OMP_CURL_BIN="$TMP/mock-curl" \

@@ -1,4 +1,4 @@
-# AI Agent 软件包（PicoClaw / luci-app-picoclaw / OpenWrt-MCP）自动更新与通道边界
+# AI Agent 软件包（PicoClaw / luci-app-picoclaw / OpenWrt-MCP / omp-runtime）自动更新与通道边界
 
 ## 1. 设计原则：构建时锁定，更新时自动化
 
@@ -16,3 +16,5 @@
   - 产物仅作为短期 Actions Artifact（保留 14 天）导出，附带完整 commit/SHA256 manifest；
   - 不修改仓库 `Makefile`、不创建合并到 `main` 的 PR、不自动进入 stable 固件构建。
 - **与 `Agent-Runtime-Bump.yml` 的隔离**：本流程独立于原有 `.github/workflows/Agent-Runtime-Bump.yml`，不修改其行为与调度。
+
+- **纳管 `omp-runtime`（`can1357/oh-my-pi`）**：定时检查 `omp-linux-musl-arm64` 最新 release 与 SHA256，更新 `package/omp-runtime/Makefile` 与 `package/omp-runtime/files/etc/config/omp-runtime` 并执行 `tests/test_omp_runtime.sh`（不把 306 MiB 二进制打入 SquashFS）；SDK 编译步骤亦补齐 `base` feed 依赖（`libiwinfo`/`iwinfo`/`rpcd` 等）。

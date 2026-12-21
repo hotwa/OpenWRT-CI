@@ -102,6 +102,7 @@ jobs:
               ("picoclaw", "sipeed/picoclaw", "release_asset", "package/picoclaw/Makefile", "picoclaw_Linux_arm64.tar.gz"),
               ("luci-app-picoclaw", "GennKann/luci-app-picoclaw", "tag_tarball", "package/luci-app-picoclaw/Makefile", None),
               ("openwrt-mcp", "GlassOnTin/openwrt-mcp", "tag_tarball", "package/openwrt-mcp/Makefile", None),
+              ("omp-runtime", "can1357/oh-my-pi", "release_asset_hash_only", "package/omp-runtime/Makefile", "omp-linux-musl-arm64"),
           ]
 
           manifest = {"channel": os.environ["CHANNEL"], "packages": {}}
@@ -110,6 +111,10 @@ jobs:
               cur_ver = read_mk_var(mk, "PKG_VERSION")
               cur_commit = read_mk_var(mk, "PKG_SOURCE_VERSION")
               cur_hash = read_mk_var(mk, "PKG_HASH")
+              if mode == "release_asset_hash_only":
+                  cfg_txt = Path("package/omp-runtime/files/etc/config/omp-runtime").read_text()
+                  mh = re.search(r"option sha256 '([0-9a-f]{64})'", cfg_txt)
+                  cur_hash = mh.group(1) if mh else ""
               rel = fetch_json(f"https://api.github.com/repos/{repo}/releases/latest")
               tag = rel["tag_name"]
               new_ver = tag.lstrip("v")
@@ -120,13 +125,16 @@ jobs:
                   new_commit = tag_obj["object"]["sha"]
               else:
                   new_commit = obj["sha"]
-              if mode == "release_asset":
+              if mode in ("release_asset", "release_asset_hash_only"):
                   url = f"https://github.com/{repo}/releases/download/{tag}/{asset_name}"
               else:
                   url = f"https://github.com/{repo}/archive/refs/tags/{tag}.tar.gz"
-              dest = work / f"{name}-{new_ver}.tar.gz"
+              dest = work / (asset_name if mode == "release_asset_hash_only" else f"{name}-{new_ver}.tar.gz")
               new_hash = dl_sha256(url, dest)
-              upd = (new_ver != cur_ver) or (new_commit != cur_commit) or (new_hash != cur_hash)
+              if mode == "release_asset_hash_only":
+                  upd = (new_ver != cur_ver) or (new_hash != cur_hash)
+              else:
+                  upd = (new_ver != cur_ver) or (new_commit != cur_commit) or (new_hash != cur_hash)
               if upd:
                   changed = True
               manifest["packages"][name] = {
@@ -178,6 +186,7 @@ jobs:
           bash tests/test_picoclaw_package.sh
           bash tests/test_luci_app_picoclaw_package.sh
           bash tests/test_openwrt_mcp_package.sh
+          bash tests/test_omp_runtime.sh
           bash tests/test_fleet_ai_packages_config.sh
           bash tests/test_fleet_resource_probe.sh
 
@@ -195,9 +204,24 @@ jobs:
               mk = Path(f"package/{name}/Makefile")
               text = mk.read_text()
               text = re.sub(r"^PKG_VERSION:=.*$", f"PKG_VERSION:={info['candidate_version']}", text, flags=re.M)
-              text = re.sub(r"^PKG_SOURCE_VERSION:=.*$", f"PKG_SOURCE_VERSION:={info['candidate_commit']}", text, flags=re.M)
-              text = re.sub(r"^PKG_HASH:=.*$", f"PKG_HASH:={info['candidate_hash']}", text, flags=re.M)
-              mk.write_text(text)
+              if name == "omp-runtime":
+                  mk.write_text(text)
+                  cfg_p = Path("package/omp-runtime/files/etc/config/omp-runtime")
+                  ct = cfg_p.read_text()
+                  tag = info["tag"]
+                  ver = info["candidate_version"]
+                  ct = re.sub(r"option version '[^']*'", f"option version '{tag}'", ct)
+                  ct = re.sub(r"option sha256 '[^']*'", f"option sha256 '{info['candidate_hash']}'", ct)
+                  ct = re.sub(
+                      r"option download_url '[^']*'",
+                      f"option download_url 'https://github.com/can1357/oh-my-pi/releases/download/{tag}/omp-linux-musl-arm64'",
+                      ct,
+                  )
+                  cfg_p.write_text(ct)
+              else:
+                  text = re.sub(r"^PKG_SOURCE_VERSION:=.*$", f"PKG_SOURCE_VERSION:={info['candidate_commit']}", text, flags=re.M)
+                  text = re.sub(r"^PKG_HASH:=.*$", f"PKG_HASH:={info['candidate_hash']}", text, flags=re.M)
+                  mk.write_text(text)
           PY
 
       - name: Compile APK v3 packages with ImmortalWRT SDK
@@ -208,14 +232,15 @@ jobs:
           mkdir -p "$SDK_DIR" "$RUNNER_TEMP/apk-out"
           curl -fL --retry 5 --retry-delay 3 -o "$RUNNER_TEMP/sdk.tar.zst" "$SDK_URL"
           tar --use-compress-program=zstd -xf "$RUNNER_TEMP/sdk.tar.zst" -C "$SDK_DIR" --strip-components=1
-          cp -r package/picoclaw package/luci-app-picoclaw package/openwrt-mcp "$SDK_DIR/package/"
+          cp -r package/picoclaw package/luci-app-picoclaw package/openwrt-mcp package/omp-runtime "$SDK_DIR/package/"
           (
             cd "$SDK_DIR"
-            ./scripts/feeds update packages luci
+            ./scripts/feeds update base packages luci
             ./scripts/feeds install -a -p packages
             ./scripts/feeds install -a -p luci
+            ./scripts/feeds install libubox ubus uci ucode lua jsonfilter libiwinfo iwinfo rpcd || ./scripts/feeds install -a -p base
             make defconfig
-            make package/picoclaw/compile package/luci-app-picoclaw/compile package/openwrt-mcp/compile V=s -j"$(nproc)"
+            make package/picoclaw/compile package/luci-app-picoclaw/compile package/openwrt-mcp/compile package/omp-runtime/compile V=s -j"$(nproc)"
           )
           find "$SDK_DIR/bin" -name '*.apk' -exec cp -f {} "$RUNNER_TEMP/apk-out/" \;
           (
@@ -243,8 +268,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
-          git add package/picoclaw/Makefile package/luci-app-picoclaw/Makefile package/openwrt-mcp/Makefile
-          git commit -m "chore(ai-packages): bump pinned picoclaw/luci-app-picoclaw/openwrt-mcp candidates"
+          git add package/picoclaw/Makefile package/luci-app-picoclaw/Makefile package/openwrt-mcp/Makefile package/omp-runtime/Makefile package/omp-runtime/files/etc/config/omp-runtime
+          git commit -m "chore(ai-packages): bump pinned picoclaw/luci-app-picoclaw/openwrt-mcp/omp-runtime candidates"
           git push origin "$BRANCH"
           gh pr create \
             --base main \

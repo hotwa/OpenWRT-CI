@@ -126,3 +126,24 @@ curl -fsS -X POST http://127.0.0.1:8730/mcp \
   - 默认纯只读，不修改 `/etc` 或路由器配置；可选通过 `--mcp-token-file`（仅读取本地 0600 文件，不打印或写入日志）执行一次最小 `ubus_list` 探针。
 - 非破坏性验收检查脚本：`Scripts/fleet_acceptance_check.sh --host <ip> --device <model>`
   - 仅检查 SSH、LuCI HTTP 响应、`127.0.0.1:8730/health` 与 `/mcp` 无 token `401`、Pi/Multica 状态与 `/data` 挂载、Magpie 端口连通性（`127.0.0.1:3425/v1/models`）。
+
+## 7. 自动化配置、UID 与 `omp-runtime` 说明
+
+### PicoClaw 持久化与 Magpie 自动同步
+- 运行账户默认 UID/GID 为 **`65530`**（避免与 Magpie 容器 `nonroot` `65532` 冲突）。
+- 已有旧实机（例如此前使用 `65532` 的安装）升级前可执行：
+  ```sh
+  chown -R 65530:65530 /data/agents/picoclaw
+  ```
+- `picoclaw-prepare` 在确认 `/data` 挂载后幂等维护兼容软链 `/root/.picoclaw -> /data/agents/picoclaw`（不覆盖已有普通目录）；交互式 shell 通过 `/etc/profile.d/26-picoclaw.sh` 在 `/data` 持久化契约生效时自动导出 `PICOCLAW_HOME` 与 `PICOCLAW_CONFIG`。
+- `picoclaw-magpie-sync`（默认 `option auto_magpie_sync '1'`）：仅接受回环 `http://127.0.0.1:3425/v1`，增量补齐缺失模型（占位 key `local-no-key`），仅在 `agents.defaults.model_name` 为空时设为 `magpie-automodel`；与 `openwrt-mcp-bootstrap` 共享 `/var/run/picoclaw-config.lock` 锁（含过期 PID 回收），避免并发覆盖 `config.json`。
+
+### OpenWrt-MCP 首次开机自动配对
+- `openwrt-mcp-bootstrap`（默认 `auto_pair_pi='1'`、`auto_pair_picoclaw='1'`）会等待回环 `127.0.0.1:8730/health`，通过精确 JSON 键检查与 `flag: "wx"` 原子写入为本地 Pi（`pi-local`）和 PicoClaw（`picoclaw`）各自签发独立 Bearer Token（存 `0600`，日志不回显），始终保持 **0 policy** 最小权限（仅 `ubus_list`）。
+- `init.d/picoclaw`（`START=99`）在 `picoclaw-prepare` 后会同步调用一次 `openwrt-mcp-bootstrap`（`OPENWRT_MCP_RESTART_PICOCLAW=0`），修复清空 `/data` 首启时 `START=95` 早于 `config.json` 创建的竞态。
+- `luci-app-picoclaw` 已修复真机 `nixio` 文件操作差异并脱敏 `authorization`、`x-api-key`、`x-auth-token`、`cookie`、`bearer` 字段，保存配置时对未改动的掩码值自动恢复原值。
+
+### `oh-my-pi`（`omp-runtime`，仅 RE-CS-02 默认启用）
+- 锁定 `can1357/oh-my-pi` **`v19.8.6`**（`omp-linux-musl-arm64`，SHA256 `5cdf7ada1f740daa840b324d1bc2d4b81719ce5d02df8fbacbd612af64620c25`，`MIT`）。
+- 固件不打包 306 MiB 单二进制，仅包含 `/data`-backed 管理脚本与 `/usr/bin/omp` wrapper；支持 `curl -C -` 断点续传（`.omp.part`）与过期 PID 锁回收，SHA256 校验失败拒绝激活。
+- 配置、模型模板（`/etc/omp/models.yml`，Magpie + `local-no-key`）与会话全部持久化于 `/data/omp/agent/`（`/root/.omp -> /data/omp`），不设置全局 `PI_CODING_AGENT_DIR` 以免覆盖 Pi 的 `/data/pi/agent`。

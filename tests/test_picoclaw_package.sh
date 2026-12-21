@@ -45,6 +45,8 @@ jq -e '
 # Confirm init fails closed on missing model_list, runs optional magpie sync, and enforces 127.0.0.1
 grep -q 'has_provider=' "$PKG/files/etc/init.d/picoclaw"
 grep -q 'picoclaw-magpie-sync' "$PKG/files/etc/init.d/picoclaw"
+grep -q 'openwrt-mcp-bootstrap' "$PKG/files/etc/init.d/picoclaw"
+grep -q 'picoclaw-config.lock' "$PKG/files/usr/libexec/picoclaw-magpie-sync"
 grep -q 'forcing 127.0.0.1' "$PKG/files/etc/init.d/picoclaw"
 grep -q 'procd_set_param user picoclaw' "$PKG/files/etc/init.d/picoclaw"
 grep -q 'procd_set_param group picoclaw' "$PKG/files/etc/init.d/picoclaw"
@@ -190,6 +192,8 @@ MOCK
 chmod +x "$TMP/mock-curl" "$TMP/mock-pico-sync"
 export SYNC_LOG="$TMP/sync.log"
 : > "$SYNC_LOG"
+mkdir -p "$TMP/pico-cfg.lock"
+printf "999999\n" > "$TMP/pico-cfg.lock/pid"
 PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data" \
   PICOCLAW_PROC_MOUNTS="$TMP/mounts.ok" \
   PICOCLAW_ETC_DIR="$TMP/etc" \
@@ -197,6 +201,7 @@ PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data" \
   PICOCLAW_CONFIG="$TMP/data/agents/picoclaw/config/config.json" \
   PICOCLAW_BIN="$TMP/mock-pico-sync" \
   PICOCLAW_CURL_BIN="$TMP/mock-curl" \
+  PICOCLAW_CONFIG_LOCK="$TMP/pico-cfg.lock" \
   PICOCLAW_MAGPIE_URL="http://127.0.0.1:3425/v1" \
   "$PKG/files/usr/libexec/picoclaw-magpie-sync"
 grep -q 'magpie-automodel' "$TMP/data/agents/picoclaw/config/config.json"
@@ -213,6 +218,7 @@ PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data" \
   PICOCLAW_CONFIG="$TMP/data/agents/picoclaw/config/config.json" \
   PICOCLAW_BIN="$TMP/mock-pico-sync" \
   PICOCLAW_CURL_BIN="$TMP/mock-curl" \
+  PICOCLAW_CONFIG_LOCK="$TMP/pico-cfg.lock" \
   PICOCLAW_MAGPIE_URL="http://127.0.0.1:3425/v1" \
   "$PKG/files/usr/libexec/picoclaw-magpie-sync"
 [ ! -s "$SYNC_LOG" ]
