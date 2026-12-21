@@ -156,6 +156,15 @@ local disp_mod = {
 }
 local nixio_mod = {
   getpid = function() return 4242 end,
+  open_flags = function() return 193 end,
+  open = function(p, flags, mode)
+    assert(type(mode) == "string" and mode:match("^[0-7]?[0-7][0-7][0-7]$"), "bad argument #3 to open: " .. tostring(mode))
+    local f = assert(io.open(p, "wb"))
+    return {
+      write = function(_, data) f:write(data); return #data end,
+      close = function() f:close(); return true end,
+    }
+  end,
   fs = {
     access = function(p)
       if p == "/usr/bin/picoclaw" then return mock_installed end
@@ -187,6 +196,7 @@ package.loaded["luci.sys"] = sys_mod
 package.loaded["luci.http"] = http_mod
 package.loaded["luci.dispatcher"] = disp_mod
 package.loaded["nixio"] = nixio_mod
+package.loaded["nixio.fs"] = nixio_mod.fs
 package.loaded["luci.template"] = tmpl_mod
 _G.luci = { template = tmpl_mod }
 _G.entry = function() end
@@ -346,4 +356,7 @@ print("OK: Lua 5.1 unit tests passed (CSRF, disabled actions, masking/restore, u
 LUA
 fi
 
+grep -q 'require("nixio.fs")' "$LUA_FILE"
+! grep -q ':writeall(' "$LUA_FILE"
+! grep -q 'nixio\.open(tmp, flags, mode_octal' "$LUA_FILE"
 echo "PASS: test_luci_app_picoclaw_package.sh"

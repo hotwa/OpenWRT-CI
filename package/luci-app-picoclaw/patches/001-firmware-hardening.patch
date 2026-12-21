@@ -1,10 +1,11 @@
-diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
---- a/luci/controller/picoclaw.lua	2026-12-21 08:40:31.442959861 -0500
-+++ b/luci/controller/picoclaw.lua	2026-12-21 08:40:31.443723862 -0500
-@@ -6,6 +6,264 @@
+--- a/luci/controller/picoclaw.lua
++++ b/luci/controller/picoclaw.lua
+@@ -5,6 +5,272 @@
+ local http = require("luci.http")
  local dispatcher = require("luci.dispatcher")
  local nixio = require("nixio")
- 
++require("nixio.fs")
++
 +-- Firmware-managed persistent layout under /data/agents/picoclaw.
 +PC_HOME_DIR = "/data/agents/picoclaw"
 +PC_CONFIG_DIR = PC_HOME_DIR .. "/config"
@@ -91,7 +92,8 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
 +    local flags = nixio.open_flags and nixio.open_flags("wronly", "creat", "excl") or "w"
 +    local fd
 +    if type(flags) == "number" then
-+        fd = nixio.open(tmp, flags, mode_octal or 384)
++        local mode_str = (type(mode_octal) == "string" and mode_octal) or (type(mode_octal) == "number" and string.format("%04o", mode_octal)) or "0600"
++        fd = nixio.open(tmp, flags, mode_str)
 +    else
 +        local f = io.open(tmp, "wb")
 +        if f then
@@ -110,7 +112,13 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
 +        return false, "open_failed"
 +    end
 +    if not fd then return false, "open_failed" end
-+    local ok_w = fd:writeall(content)
++    local ok_w = true
++    local pos, len = 1, #content
++    while pos <= len do
++        local nw = fd:write(content:sub(pos))
++        if not nw or nw <= 0 then ok_w = false; break end
++        pos = pos + nw
++    end
 +    fd:close()
 +    if not ok_w then
 +        os.remove(tmp)
@@ -262,11 +270,10 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
 +    f:close()
 +    return c, nil
 +end
-+
+ 
  function index()
      entry({"admin", "services", "picoclaw"}, call("action_main"), _("PicoClaw"), 60)
-     entry({"admin", "services", "picoclaw", "action"}, call("action_do"), nil)
-@@ -47,87 +305,13 @@
+@@ -47,87 +313,13 @@
      return arch_map[m] or nil, m
  end
  
@@ -360,7 +367,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
  end
  
  function get_status()
-@@ -157,7 +341,7 @@
+@@ -157,7 +349,7 @@
      local actual_port = nil
      local port_active = false
      -- Try to read the actual gateway port from config.json
@@ -369,7 +376,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
      if cfg then
          if cfg.gateway and cfg.gateway.port then
              actual_port = tonumber(cfg.gateway.port)
-@@ -198,18 +382,26 @@
+@@ -198,18 +390,26 @@
  end
  
  function get_config()
@@ -402,7 +409,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
      if output and output ~= "" then
          -- Match: "picoclaw 0.2.6 (git: 5f50ae5)"
          local v, g = output:match("picoclaw%s+([%d.]+)%s*%(%s*git:%s*([a-f0-9]+)%s*%)")
-@@ -223,95 +415,7 @@
+@@ -223,95 +423,7 @@
  end
  
  function check_latest_version()
@@ -499,7 +506,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
  end
  
  function get_logs()
-@@ -334,7 +438,8 @@
+@@ -334,7 +446,8 @@
      local new_model = defaults and defaults["model_name"]
      if not new_model or new_model == "" then return end
  
@@ -509,7 +516,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
      local changed = false
  
      -- Layer 1 & 2: Update memory .md files (replace old model name)
-@@ -351,8 +456,7 @@
+@@ -351,8 +464,7 @@
              local updated = content:gsub("(当前默认模型:%s*)%S+", "%1" .. new_model)
              updated = updated:gsub("(Default model:%s*)%S+", "%1" .. new_model)
              if updated ~= content then
@@ -519,7 +526,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
                  changed = true
              end
          end
-@@ -397,221 +501,30 @@
+@@ -397,221 +509,30 @@
  
  -- Find the correct download filename from GitHub release assets
  -- Dynamically matches architecture, so file name changes won't break updates
@@ -751,7 +758,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
  end
  
  -- Validate CSRF token for POST actions
-@@ -837,7 +750,7 @@
+@@ -837,7 +758,7 @@
          skills = {}
      }
      -- Cron jobs
@@ -760,7 +767,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
      if cron_out and cron_out ~= "" and not cron_out:find("No scheduled") then
          for line in cron_out:gmatch("[^\n]+") do
              line = line:match("^%s*(.-)%s*$")
-@@ -847,11 +760,11 @@
+@@ -847,11 +768,11 @@
          end
      end
      -- Skills
@@ -774,7 +781,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
              if f then
                  local content = f:read("*a")
                  f:close()
-@@ -867,17 +780,15 @@
+@@ -867,17 +788,15 @@
  -- ============================================================
  -- Chat: Send message via picoclaw agent --message
  -- ============================================================
@@ -795,7 +802,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
      local f = io.open(CHAT_HISTORY_FILE, "r")
      if not f then return {} end
      local content = f:read("*a")
-@@ -888,175 +799,126 @@
+@@ -888,175 +807,126 @@
      return {}
  end
  
@@ -1036,7 +1043,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
          return
      end
  
-@@ -1065,35 +927,17 @@
+@@ -1065,35 +935,17 @@
      local ok = true
  
      if action == "start" then
@@ -1078,7 +1085,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
      elseif action == "autostart_on" then
          sys.exec("/etc/init.d/picoclaw enable 2>/dev/null")
          msg = "已启用开机自动启动。"
-@@ -1102,70 +946,65 @@
+@@ -1102,70 +954,65 @@
          msg = "已关闭开机自动启动。"
      elseif action == "save_config" or action == "save_form_config" then
          local config = http.formvalue("config") or ""
@@ -1200,7 +1207,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
          end
      elseif action == "refresh_logs" then
          -- Just redirect to main page to refresh logs (GET with CSRF already validated)
-@@ -1212,7 +1051,7 @@
+@@ -1212,7 +1059,7 @@
              if skill_name:match("^[%w_%-%.]+$") then
                  local skill_path = PC_SKILLS_DIR .. "/" .. skill_name
                  -- 先走 CLI，能同步 skills store；CLI 说找不到就直接删目录
@@ -1209,7 +1216,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
                  if nixio.fs.access(skill_path .. "/SKILL.md") then
                      rmtree(skill_path)
                  end
-@@ -1228,75 +1067,9 @@
+@@ -1228,75 +1075,9 @@
          else
              msg = "错误：未指定技能"; ok = false
          end
@@ -1288,7 +1295,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
      -- ===== 定时任务 =====
      elseif action == "cron_add" then
          local name = trim(http.formvalue("job_name"))
-@@ -1315,7 +1088,7 @@
+@@ -1315,7 +1096,7 @@
          elseif mode == "every" and (every < 10 or every > 2592000) then
              msg = "错误：间隔需在 10 秒到 30 天之间"; ok = false
          else
@@ -1297,7 +1304,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
                      .. " --message " .. shell_quote(message)
              if mode == "cron" then
                  cmd = cmd .. " --cron " .. shell_quote(expr)
-@@ -1338,7 +1111,7 @@
+@@ -1338,7 +1119,7 @@
          if not id:match("^[%w]+$") then
              msg = "错误：任务 ID 无效"; ok = false
          else
@@ -1306,7 +1313,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
              if strip_ansi(out):find("✓", 1, true) then
                  restart_picoclaw()
                  msg = (want and "任务已启用" or "任务已禁用") .. "，PicoClaw 已重启"
-@@ -1351,7 +1124,7 @@
+@@ -1351,7 +1132,7 @@
          if not id:match("^[%w]+$") then
              msg = "错误：任务 ID 无效"; ok = false
          else
@@ -1315,7 +1322,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
              if strip_ansi(out):find("✓", 1, true) then
                  restart_picoclaw()
                  msg = "任务已删除，PicoClaw 已重启"
-@@ -1375,7 +1148,7 @@
+@@ -1375,7 +1156,7 @@
          elseif transport ~= "stdio" and not target:match("^https?://") then
              msg = "错误：http/sse 传输需要 http(s):// 开头的 URL"; ok = false
          else
@@ -1324,7 +1331,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
              if transport == "stdio" then
                  for a in arg_txt:gmatch("%S+") do
                      cmd = cmd .. " " .. shell_quote(a)
-@@ -1396,6 +1169,7 @@
+@@ -1396,6 +1177,7 @@
              end
              local out = sys.exec(cmd .. " --force 2>&1")
              if strip_ansi(out):find("✓", 1, true) then
@@ -1332,7 +1339,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
                  restart_picoclaw()
                  msg = "MCP 服务器「" .. name .. "」已保存，PicoClaw 已重启"
              else
-@@ -1407,8 +1181,9 @@
+@@ -1407,8 +1189,9 @@
          if not name:match("^[%w_%-%.]+$") then
              msg = "错误：名称无效"; ok = false
          else
@@ -1343,7 +1350,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
                  restart_picoclaw()
                  msg = "MCP 服务器「" .. name .. "」已删除，PicoClaw 已重启"
              else
-@@ -1417,30 +1192,18 @@
+@@ -1417,30 +1200,18 @@
          end
      -- ===== 技能 =====
      elseif action == "skill_install" then
@@ -1378,7 +1385,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
                  restart_picoclaw()
                  msg = "默认模型已切换为 " .. name .. "，PicoClaw 已重启"
              else
-@@ -1488,12 +1251,13 @@
+@@ -1488,12 +1259,13 @@
          elseif not base:match("^https?://") then
              msg = "错误：API Base 需要 http(s):// 开头"; ok = false
          else
@@ -1393,7 +1400,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
                  restart_picoclaw()
                  msg = "模型「" .. name .. "」已添加并设为默认，PicoClaw 已重启"
              else
-@@ -1513,11 +1277,8 @@
+@@ -1513,11 +1285,8 @@
  -- v0.3.1 新增管理页：定时任务 / MCP / 技能 / 模型与认证
  -- 数据源全部直接读文件（比每次起 picoclaw 快），写操作走 CLI
  -- ============================================================
@@ -1406,7 +1413,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
  
  function trim(s)
      return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
-@@ -1545,7 +1306,7 @@
+@@ -1545,7 +1314,7 @@
  
  -- cron jobs 和配置都只在进程启动时读取，改完必须重启才生效
  function restart_picoclaw()
@@ -1415,7 +1422,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
  end
  
  local function fmt_ts(ms)
-@@ -1651,11 +1412,10 @@
+@@ -1651,11 +1420,10 @@
              changed = true
          end
      end
@@ -1429,7 +1436,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
          end
      end
  end
-@@ -1770,7 +1530,8 @@
+@@ -1770,7 +1538,8 @@
  
  -- auth 状态要起一次二进制，缓存 60 秒
  function get_auth_summary()
@@ -1439,7 +1446,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
      local st = nixio.fs.stat(cache)
      if st and st.mtime and (os.time() - st.mtime) < 60 then
          local f = io.open(cache, "r")
-@@ -1780,7 +1541,7 @@
+@@ -1780,7 +1549,7 @@
              return t
          end
      end
@@ -1448,7 +1455,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
      local keep = {}
      for line in strip_ansi(raw):gmatch("[^\n]+") do
          local bad = false
-@@ -1791,8 +1552,7 @@
+@@ -1791,8 +1560,7 @@
          if not bad and line ~= "" then keep[#keep + 1] = line end
      end
      local text = table.concat(keep, "\n")
@@ -1458,7 +1465,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
      return text
  end
  
-@@ -1814,11 +1574,8 @@
+@@ -1814,11 +1582,8 @@
      local new_txt = txt:sub(1, e1 - 1) .. '"enabled": ' .. target .. txt:sub(e2 + 1)
      local ok, parsed = pcall(jsonc.parse, new_txt)
      if not ok or type(parsed) ~= "table" then return false, "改写后 JSON 无效，已取消" end
@@ -1472,7 +1479,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
      return true, target
  end
  
-@@ -1849,11 +1606,8 @@
+@@ -1849,11 +1614,8 @@
      end
      local ok, parsed = pcall(jsonc.parse, new_txt)
      if not ok or type(parsed) ~= "table" then return false, "改写后 JSON 无效，已取消" end
@@ -1486,7 +1493,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
      return true, value
  end
  
-@@ -1912,7 +1666,7 @@
+@@ -1912,7 +1674,7 @@
      -- We check security.yml for weixin auth token to detect "configured" state.
      local weixin_status = "none"
      local weixin_configured = false
@@ -1495,7 +1502,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
      if config then
          -- v0.2.7+: config.channel_list.weixin; older: config.channels.weixin
          local channels = config.channel_list or config.channels or {}
-@@ -1931,7 +1685,7 @@
+@@ -1931,7 +1693,7 @@
              else
                  -- Check if weixin has been authenticated by looking for auth data in security.yml
                  -- After `picoclaw auth weixin`, security.yml will have weixin.settings with token
@@ -1504,7 +1511,7 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
                  if sec_file then
                      local sec_content = sec_file:read("*a")
                      sec_file:close()
-@@ -1997,7 +1751,7 @@
+@@ -1997,7 +1759,7 @@
          latest_url = html_escape(latest_url),
          has_update = has_update,
          check_err = check_err,
@@ -1513,9 +1520,8 @@ diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
          config_json_safe = js_escape(config_content or "{}"),
          weixin_status = weixin_status,
          weixin_configured = weixin_configured,
-diff -ruN a/luci/view/picoclaw/main.htm b/luci/view/picoclaw/main.htm
---- a/luci/view/picoclaw/main.htm	2026-12-21 08:40:31.443398661 -0500
-+++ b/luci/view/picoclaw/main.htm	2026-12-21 08:40:31.444028762 -0500
+--- a/luci/view/picoclaw/main.htm
++++ b/luci/view/picoclaw/main.htm
 @@ -205,11 +205,7 @@
          <div style="display:flex;justify-content:space-between;padding:4px 0"><span style="color:#888">下载版本</span><span style="font-weight:600;color:#333">picoclaw_<%=picoclaw_arch%>.tar.gz</span></div>
        </div>

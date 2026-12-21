@@ -48,6 +48,22 @@ grep -q 'procd_set_param group picoclaw' "$PKG/files/etc/init.d/picoclaw"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
+# Non-root CI runners cannot chown to uid/gid 65532; shim chown in tests only
+# while still recording every requested ownership change for verification.
+TEST_PATH="$PATH"
+if [ "$(id -u)" -ne 0 ]; then
+  mkdir -p "$TMP/bin"
+  cat <<'MOCK' > "$TMP/bin/chown"
+#!/bin/sh
+printf '%s
+' "$*" >> "${CHOWN_LOG:?}"
+exit 0
+MOCK
+  chmod +x "$TMP/bin/chown"
+  export CHOWN_LOG="$TMP/chown.log"
+  TEST_PATH="$TMP/bin:$PATH"
+fi
+
 # 1) Unmounted /data must fail and never write overlay
 : > "$TMP/mounts.empty"
 if PICOCLAW_DATA_ROOT="$TMP/data" \
@@ -63,13 +79,16 @@ fi
 
 # 2) Mounted /data initializes once, idempotently, preserves existing config, tightens .security.yml
 printf '/dev/mmcblk0p5 %s ext4 rw,relatime 0 0\n' "$TMP/data" > "$TMP/mounts.ok"
-PICOCLAW_DATA_ROOT="$TMP/data" \
+PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data" \
   PICOCLAW_PROC_MOUNTS="$TMP/mounts.ok" \
   PICOCLAW_ETC_DIR="$TMP/etc" \
   PICOCLAW_TEMPLATE="$PKG/files/usr/share/picoclaw/config.template.json" \
   PICOCLAW_MOUNT_WAIT=0 \
   "$PKG/files/usr/libexec/picoclaw-prepare"
 
+if [ "$(id -u)" -ne 0 ]; then
+  grep -q '^65532:65532 ' "$CHOWN_LOG"
+fi
 grep -qx 'picoclaw:x:65532:' "$TMP/etc/group"
 grep -q '^picoclaw:x:65532:65532:' "$TMP/etc/passwd"
 [ "$(stat -c '%a' "$TMP/data/agents/picoclaw/config/config.json")" = "600" ]
@@ -81,7 +100,7 @@ jq -e '.agents.defaults.workspace == "'"$TMP"'/data/agents/picoclaw/workspace"' 
 printf '{"custom_keep":true}\n' > "$TMP/data/agents/picoclaw/config/config.json"
 printf 'model_list: {}\n' > "$TMP/data/agents/picoclaw/config/.security.yml"
 chmod 0644 "$TMP/data/agents/picoclaw/config/.security.yml"
-PICOCLAW_DATA_ROOT="$TMP/data" \
+PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data" \
   PICOCLAW_PROC_MOUNTS="$TMP/mounts.ok" \
   PICOCLAW_ETC_DIR="$TMP/etc" \
   PICOCLAW_TEMPLATE="$PKG/files/usr/share/picoclaw/config.template.json" \
