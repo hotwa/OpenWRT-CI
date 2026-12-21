@@ -1,0 +1,8 @@
+# PicoClaw gateway configuration for this firmware.
+# The service is NOT enabled at boot by default; use /etc/init.d/picoclaw enable
+# or the LuCI page's autostart switch after configuring a model.
+config picoclaw 'main'
+	option home '/data/agents/picoclaw'
+	option config '/data/agents/picoclaw/config/config.json'
+	option gateway_host '127.0.0.1'
+	option gateway_port '18790'

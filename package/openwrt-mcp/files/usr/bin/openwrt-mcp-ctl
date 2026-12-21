@@ -1,0 +1,8 @@
+#!/bin/sh
+# Wrapper that always uses the persistent /data config and state paths.
+set -eu
+HOME_DIR="${OPENWRT_MCP_HOME:-/data/agents/openwrt-mcp}"
+exec /usr/bin/openwrt-mcp \
+	-config "${OPENWRT_MCP_CONFIG:-$HOME_DIR/config/openwrt-mcp}" \
+	-state "${OPENWRT_MCP_STATE:-$HOME_DIR/state}" \
+	"$@"

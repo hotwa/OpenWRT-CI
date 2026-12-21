@@ -1,0 +1,101 @@
+#!/bin/sh
+# Idempotent boot/service provisioning for PicoClaw.
+#  - refuses to create anything under an unmounted /data (never writes overlay)
+#  - creates the unprivileged picoclaw account (OpenWrt has no su, so procd
+#    drops privileges itself via user/group)
+#  - creates 0700 directories and a minimal fail-closed template config only
+#    when no config exists; existing config/security files are never replaced
+set -eu
+
+DATA_ROOT="${PICOCLAW_DATA_ROOT:-/data}"
+PROC_MOUNTS="${PICOCLAW_PROC_MOUNTS:-/proc/mounts}"
+ETC_DIR="${PICOCLAW_ETC_DIR:-/etc}"
+TEMPLATE="${PICOCLAW_TEMPLATE:-/usr/share/picoclaw/config.template.json}"
+MOUNT_WAIT="${PICOCLAW_MOUNT_WAIT:-30}"
+HOME_DIR="${PICOCLAW_HOME:-$DATA_ROOT/agents/picoclaw}"
+CONF_FILE="${PICOCLAW_CONFIG:-$HOME_DIR/config/config.json}"
+MODE="${1:-full}"
+
+log() { logger -t picoclaw-prepare "$*" 2>/dev/null || true; echo "picoclaw-prepare: $*" >&2; }
+
+data_mounted() {
+	awk -v target="$DATA_ROOT" '$2 == target && $1 ~ /^\/dev\// && $3 ~ /^(ext4|f2fs)$/ { found = 1 } END { exit !found }' "$PROC_MOUNTS" 2>/dev/null
+}
+
+ensure_account() {
+	mkdir -p "$ETC_DIR"
+	[ -f "$ETC_DIR/group" ] || : > "$ETC_DIR/group"
+	[ -f "$ETC_DIR/passwd" ] || : > "$ETC_DIR/passwd"
+	if ! grep -q '^picoclaw:' "$ETC_DIR/group" 2>/dev/null; then
+		printf 'picoclaw:x:65532:\n' >> "$ETC_DIR/group"
+	fi
+	if ! grep -q '^picoclaw:' "$ETC_DIR/passwd" 2>/dev/null; then
+		printf 'picoclaw:x:65532:65532:picoclaw:/data/agents/picoclaw:/bin/false\n' >> "$ETC_DIR/passwd"
+	fi
+}
+
+ensure_account
+[ "$MODE" = "--account-only" ] && exit 0
+
+OWNER_SPEC="$(awk -F: '$1 == "picoclaw" { print $3 ":" $4; exit }' "$ETC_DIR/passwd" 2>/dev/null || true)"
+[ -n "$OWNER_SPEC" ] || OWNER_SPEC="65532:65532"
+
+wait_until=0
+while ! data_mounted; do
+	[ "$wait_until" -ge "$MOUNT_WAIT" ] && {
+		log "refusing to initialize: $DATA_ROOT is not a mounted ext4/f2fs block device"
+		exit 1
+	}
+	sleep 2
+	wait_until=$((wait_until + 2))
+done
+
+AGENTS_PARENT="${HOME_DIR%/*}"
+[ -n "$AGENTS_PARENT" ] || AGENTS_PARENT="$DATA_ROOT/agents"
+parent_existed=0
+[ -e "$AGENTS_PARENT" ] && parent_existed=1
+[ ! -L "$AGENTS_PARENT" ] || { log "refusing symlinked agents parent: $AGENTS_PARENT"; exit 1; }
+mkdir -p "$AGENTS_PARENT" "$HOME_DIR" || exit 1
+[ ! -L "$HOME_DIR" ] || { log "refusing symlinked home: $HOME_DIR"; exit 1; }
+if [ "$parent_existed" -eq 0 ]; then
+	chown root:root "$AGENTS_PARENT" 2>/dev/null || true
+	chmod 0711 "$AGENTS_PARENT" 2>/dev/null || true
+elif [ -d "$AGENTS_PARENT" ]; then
+	chmod a+x "$AGENTS_PARENT" 2>/dev/null || true
+fi
+
+for rel in "" config workspace workspace/memory workspace/skills workspace/cron memory logs state state/chat run; do
+	dir="$HOME_DIR${rel:+/$rel}"
+	mkdir -p "$dir" || exit 1
+	[ -d "$dir" ] && [ ! -L "$dir" ] || { log "refusing symlinked directory: $dir"; exit 1; }
+	chmod 0700 "$dir" || exit 1
+	chown "$OWNER_SPEC" "$dir" || exit 1
+done
+
+mkdir -p "${CONF_FILE%/*}" || exit 1
+chmod 0700 "${CONF_FILE%/*}" || exit 1
+chown "$OWNER_SPEC" "${CONF_FILE%/*}" || exit 1
+
+if [ ! -e "$CONF_FILE" ]; then
+	[ -f "$TEMPLATE" ] || { log "template config missing: $TEMPLATE"; exit 1; }
+	tmp="$CONF_FILE.tmp.$$"
+	umask 077
+	HOME_ESC="$(printf '%s' "$HOME_DIR" | sed 's/[\\&|]/\\&/g')" && sed "s|/data/agents/picoclaw|$HOME_ESC|g" "$TEMPLATE" > "$tmp" || { rm -f "$tmp"; exit 1; }
+	chmod 0600 "$tmp"
+	chown "$OWNER_SPEC" "$tmp"
+	if [ -e "$CONF_FILE" ]; then
+		rm -f "$tmp"
+	else
+		mv "$tmp" "$CONF_FILE"
+		log "created default fail-closed config at $CONF_FILE"
+	fi
+fi
+
+# Tighten permissions of sensitive existing files without modifying content.
+for f in "$CONF_FILE" "${CONF_FILE%/*}/.security.yml"; do
+	if [ -f "$f" ] && [ ! -L "$f" ]; then
+		chmod 0600 "$f" 2>/dev/null || true
+		chown "$OWNER_SPEC" "$f" 2>/dev/null || true
+	fi
+done
+exit 0

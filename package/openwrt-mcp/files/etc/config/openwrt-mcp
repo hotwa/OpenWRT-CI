@@ -1,0 +1,16 @@
+config server
+	# Loopback only; the daemon refuses to bind any routable address.
+	option listen '127.0.0.1:8730'
+	option audit '/data/agents/openwrt-mcp/audit/audit.jsonl'
+	option audit_max_mb '16'
+
+# No policies by default: every gated tool is denied until you explicitly grant it.
+# ubus_list (discovery) is always allowed.  Grant least-privilege policies with:
+#   openwrt-mcp-ctl allow pi logread '' 30d
+#   openwrt-mcp-ctl allow pi ubus_call 'network.* iwinfo.*' 30d
+# config policy
+#	option client 'pi'
+#	list tools 'logread'
+#	option max_per_min '30'
+#	option expires '2026-12-31'
+#	option enabled '1'

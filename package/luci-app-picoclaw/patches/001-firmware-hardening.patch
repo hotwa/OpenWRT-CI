@@ -1,0 +1,1775 @@
+diff -ruN a/luci/controller/picoclaw.lua b/luci/controller/picoclaw.lua
+--- a/luci/controller/picoclaw.lua	2026-12-21 08:40:31.442959861 -0500
++++ b/luci/controller/picoclaw.lua	2026-12-21 08:40:31.443723862 -0500
+@@ -6,6 +6,264 @@
+ local dispatcher = require("luci.dispatcher")
+ local nixio = require("nixio")
+ 
++-- Firmware-managed persistent layout under /data/agents/picoclaw.
++PC_HOME_DIR = "/data/agents/picoclaw"
++PC_CONFIG_DIR = PC_HOME_DIR .. "/config"
++PC_CONFIG_FILE = PC_CONFIG_DIR .. "/config.json"
++PC_SEC_FILE = PC_CONFIG_DIR .. "/.security.yml"
++PC_WORKSPACE_DIR = PC_HOME_DIR .. "/workspace"
++PC_CRON_FILE = PC_WORKSPACE_DIR .. "/cron/jobs.json"
++PC_SKILLS_DIR = PC_WORKSPACE_DIR .. "/skills"
++PC_STATE_DIR = PC_HOME_DIR .. "/state"
++PC_AUTH_CACHE = PC_STATE_DIR .. "/auth_cache.txt"
++PC_ENV_PREFIX = "HOME=" .. PC_HOME_DIR .. " PICOCLAW_HOME=" .. PC_HOME_DIR .. " PICOCLAW_CONFIG=" .. PC_CONFIG_FILE .. " "
++PC_REDACTED_MASK = "********"
++PC_FIRMWARE_UPDATE_MSG = "错误：固件内建，请通过 sysupgrade 更新"
++PC_SKILLS_DISABLED_MSG = "错误：已禁用网页安装或导入技能，请通过管理员审阅目录或固件更新管理"
++
++local function is_data_mounted()
++    local target = PC_HOME_DIR:match("^(/[^/]+)") or "/data"
++    local f = io.open("/proc/mounts", "r")
++    if not f then return false end
++    local ok = false
++    for line in f:lines() do
++        local dev, mnt, fstype = line:match("^(%S+)%s+(%S+)%s+(%S+)")
++        if mnt == target and dev and dev:match("^/dev/") and (fstype == "ext4" or fstype == "f2fs") then
++            ok = true
++            break
++        end
++    end
++    f:close()
++    return ok
++end
++
++local function chown_picoclaw(path)
++    if not path or path == "" then return end
++    if nixio.fs.chown then
++        pcall(nixio.fs.chown, path, "picoclaw", "picoclaw")
++    end
++end
++
++local function chmod_mode(path, mode_str)
++    if not path or path == "" then return end
++    if nixio.fs.chmod then
++        pcall(nixio.fs.chmod, path, mode_str)
++    end
++end
++
++local function tighten_sensitive_files()
++    for _, f in ipairs({ PC_CONFIG_FILE, PC_SEC_FILE }) do
++        local st = nixio.fs.lstat and nixio.fs.lstat(f) or nil
++        if st and st.type ~= "lnk" then
++            chmod_mode(f, "600")
++            chown_picoclaw(f)
++        end
++    end
++end
++
++local function ensure_data_dir(dir_path)
++    if not is_data_mounted() then return false, "data_unmounted" end
++    local st = nixio.fs.lstat and nixio.fs.lstat(dir_path) or nil
++    if st and st.type == "lnk" then return false, "symlink_refused" end
++    if not st then
++        local ok = nixio.fs.mkdirr and nixio.fs.mkdirr(dir_path)
++        if not ok then return false, "mkdir_failed" end
++    end
++    chmod_mode(dir_path, "700")
++    chown_picoclaw(dir_path)
++    return true, nil
++end
++
++local function atomic_write_file(filepath, content, mode_octal, own_picoclaw)
++    if filepath:sub(1, 5) == "/data" and not is_data_mounted() then
++        return false, "data_unmounted"
++    end
++    local lst = nixio.fs.lstat and nixio.fs.lstat(filepath) or nil
++    if lst and lst.type == "lnk" then
++        return false, "symlink_refused"
++    end
++    local dir = filepath:match("^(.*)/[^/]+$")
++    if dir and dir ~= "" then
++        local ok, err = ensure_data_dir(dir)
++        if not ok then return false, err end
++    end
++    local pid = tostring((nixio.getpid and nixio.getpid()) or 0)
++    local tmp = filepath .. ".tmp." .. pid .. "." .. tostring(os.time())
++    local flags = nixio.open_flags and nixio.open_flags("wronly", "creat", "excl") or "w"
++    local fd
++    if type(flags) == "number" then
++        fd = nixio.open(tmp, flags, mode_octal or 384)
++    else
++        local f = io.open(tmp, "wb")
++        if f then
++            local wok = f:write(content)
++            f:close()
++            if not wok then
++                os.remove(tmp)
++                return false, "write_failed"
++            end
++            chmod_mode(tmp, "600")
++            if own_picoclaw then chown_picoclaw(tmp) end
++            local rok, rerr = os.rename(tmp, filepath)
++            if not rok then os.remove(tmp); return false, rerr end
++            return true, nil
++        end
++        return false, "open_failed"
++    end
++    if not fd then return false, "open_failed" end
++    local ok_w = fd:writeall(content)
++    fd:close()
++    if not ok_w then
++        os.remove(tmp)
++        return false, "write_failed"
++    end
++    chmod_mode(tmp, "600")
++    if own_picoclaw then chown_picoclaw(tmp) end
++    local rok, rerr = os.rename(tmp, filepath)
++    if not rok then
++        os.remove(tmp)
++        return false, rerr
++    end
++    return true, nil
++end
++
++local function is_secret_key(k)
++    local lk = tostring(k or ""):lower()
++    if lk == "key" or lk == "api_keys" or lk == "apikeys" then return true end
++    for _, pat in ipairs({
++        "api_key", "apikey", "token", "secret", "password", "passwd",
++        "passphrase", "private_key", "privatekey", "credential",
++        "encryption_key", "psk", "wgkey", "signing_key", "auth_key"
++    }) do
++        if lk:find(pat, 1, true) then return true end
++    end
++    return false
++end
++
++local function is_array(t)
++    if type(t) ~= "table" then return false end
++    local n = 0
++    for k in pairs(t) do
++        if type(k) ~= "number" or k < 1 or math.floor(k) ~= k then return false end
++        if k > n then n = k end
++    end
++    return n == #t
++end
++
++local function mask_secrets(val)
++    if type(val) ~= "table" then return val end
++    local out = {}
++    if is_array(val) then
++        for i, item in ipairs(val) do
++            out[i] = mask_secrets(item)
++        end
++        return out
++    end
++    for k, v in pairs(val) do
++        if is_secret_key(k) then
++            if type(v) == "string" and v ~= "" then
++                out[k] = PC_REDACTED_MASK
++            elseif type(v) == "table" and is_array(v) then
++                local arr = {}
++                for i, item in ipairs(v) do
++                    if type(item) == "string" and item ~= "" then
++                        arr[i] = PC_REDACTED_MASK
++                    else
++                        arr[i] = mask_secrets(item)
++                    end
++                end
++                out[k] = arr
++            elseif type(v) == "table" then
++                out[k] = mask_secrets(v)
++            else
++                out[k] = v
++            end
++        else
++            out[k] = mask_secrets(v)
++        end
++    end
++    return out
++end
++
++local function restore_masked_secrets(new_val, old_val)
++    if type(new_val) ~= "table" or type(old_val) ~= "table" then
++        return new_val
++    end
++    if is_array(new_val) and is_array(old_val) then
++        local old_by_name = {}
++        for _, item in ipairs(old_val) do
++            if type(item) == "table" and type(item.model_name) == "string" and item.model_name ~= "" then
++                old_by_name[item.model_name] = item
++            end
++        end
++        for i, item in ipairs(new_val) do
++            local match_old = old_val[i]
++            if type(item) == "table" and type(item.model_name) == "string" and old_by_name[item.model_name] then
++                match_old = old_by_name[item.model_name]
++            end
++            new_val[i] = restore_masked_secrets(item, match_old)
++        end
++        return new_val
++    end
++    for k, v in pairs(new_val) do
++        local ov = old_val[k]
++        if is_secret_key(k) then
++            if type(v) == "string" and v == PC_REDACTED_MASK and type(ov) == "string" then
++                new_val[k] = ov
++            elseif type(v) == "table" and is_array(v) and type(ov) == "table" and is_array(ov) then
++                for i, item in ipairs(v) do
++                    if type(item) == "string" and item == PC_REDACTED_MASK and type(ov[i]) == "string" then
++                        v[i] = ov[i]
++                    elseif type(item) == "table" then
++                        v[i] = restore_masked_secrets(item, ov[i])
++                    end
++                end
++            elseif type(v) == "table" and type(ov) == "table" then
++                new_val[k] = restore_masked_secrets(v, ov)
++            end
++        elseif type(v) == "table" and type(ov) == "table" then
++            new_val[k] = restore_masked_secrets(v, ov)
++        end
++    end
++    return new_val
++end
++
++local function merge_unknown_fields(new_obj, old_obj)
++    if type(new_obj) ~= "table" or type(old_obj) ~= "table" then return new_obj end
++    if is_array(new_obj) and is_array(old_obj) then
++        local old_by_name = {}
++        for _, item in ipairs(old_obj) do
++            if type(item) == "table" and type(item.model_name) == "string" and item.model_name ~= "" then
++                old_by_name[item.model_name] = item
++            end
++        end
++        for i, item in ipairs(new_obj) do
++            if type(item) == "table" and type(item.model_name) == "string" and old_by_name[item.model_name] then
++                merge_unknown_fields(item, old_by_name[item.model_name])
++            end
++        end
++        return new_obj
++    end
++    for k, ov in pairs(old_obj) do
++        if k == "servers" or k == "channel_list" then
++            -- Dynamic maps: user deletions stay deleted.
++        elseif new_obj[k] == nil then
++            new_obj[k] = ov
++        elseif type(new_obj[k]) == "table" and type(ov) == "table" then
++            merge_unknown_fields(new_obj[k], ov)
++        end
++    end
++    return new_obj
++end
++
++local function read_raw_config()
++    local f = io.open(PC_CONFIG_FILE, "r")
++    if not f then return nil, "Config file not found" end
++    local c = f:read("*a")
++    f:close()
++    return c, nil
++end
++
+ function index()
+     entry({"admin", "services", "picoclaw"}, call("action_main"), _("PicoClaw"), 60)
+     entry({"admin", "services", "picoclaw", "action"}, call("action_do"), nil)
+@@ -47,87 +305,13 @@
+     return arch_map[m] or nil, m
+ end
+ 
+--- Get latest PicoClaw version from GitHub API
++-- Firmware-managed build: online release checks and binary downloads are disabled.
+ function get_latest_picoclaw_version()
+-    local latest_ver = ""
+-    local f = io.popen("curl -sL --max-time 5 'https://api.github.com/repos/sipeed/picoclaw/releases/latest' 2>/dev/null")
+-    if f then
+-        local body = f:read("*a")
+-        f:close()
+-        local ok, data = pcall(jsonc.parse, body)
+-        if ok and data and data.tag_name then
+-            latest_ver = data.tag_name:gsub("^v", "")
+-        end
+-    end
+-    return latest_ver
+-end
+-
+--- Install PicoClaw binary from GitHub
+-function do_install_picoclaw(arch)
+-    local version = get_latest_picoclaw_version()
+-    if version == "" then version = "0.2.6" end
+-    local url = "https://github.com/sipeed/picoclaw/releases/download/v" .. version .. "/picoclaw_" .. arch .. ".tar.gz"
+-    sys.exec("mkdir -p /tmp/picoclaw-install")
+-    sys.exec("curl -L -o /tmp/picoclaw-install/picoclaw.tar.gz '" .. url .. "' --max-time 120 2>&1")
+-    -- Verify download
+-    local dl_size = sys.exec("wc -c < /tmp/picoclaw-install/picoclaw.tar.gz 2>/dev/null"):match("^%s*(%d+)")
+-    if not dl_size or tonumber(dl_size) < 100000 then
+-        sys.exec("rm -rf /tmp/picoclaw-install")
+-        return false, "download_failed"
+-    end
+-    sys.exec("cd /tmp/picoclaw-install && tar xzf picoclaw.tar.gz 2>&1")
+-    sys.exec("cp /tmp/picoclaw-install/picoclaw /usr/bin/picoclaw 2>/dev/null")
+-    -- Verify binary
+-    if not is_picoclaw_installed() then
+-        sys.exec("rm -rf /tmp/picoclaw-install")
+-        return false, "extract_failed"
+-    end
+-    sys.exec("chmod +x /usr/bin/picoclaw")
+-    -- Install init.d script if not exists
+-    if not nixio.fs.access("/etc/init.d/picoclaw") then
+-        sys.exec("mkdir -p /etc/init.d")
+-        local init_content = [[#!/bin/sh /etc/rc.common
+-START=99
+-STOP=10
+-USE_PROCD=1
+-start_service() {
+-    procd_open_instance picoclaw
+-    procd_set_param command /usr/bin/picoclaw gateway
+-    procd_set_param env HOME=/root
+-    procd_set_param respawn 3600 5 5
+-    procd_set_param stdout 1
+-    procd_set_param stderr 1
+-    procd_set_param user root
+-    procd_close_instance
+-}
+-stop_service() {
+-    # First try graceful shutdown via procd
+-    killall picoclaw 2>/dev/null
+-    sleep 1
+-    # Force kill if still alive (procd may respawn)
+-    if [ -n "$(pidof picoclaw)" ]; then
+-        kill -9 $(pidof picoclaw) 2>/dev/null
+-        sleep 1
+-    fi
+-    # Final cleanup: ensure no zombie processes
+-    sleep 1
+-}
+-service_triggers() {
+-    procd_add_reload_trigger "picoclaw"
+-}
+-]]
+-        local inf = io.open("/etc/init.d/picoclaw", "w")
+-        if inf then
+-            inf:write(init_content)
+-            inf:close()
+-            sys.exec("chmod +x /etc/init.d/picoclaw")
+-            sys.exec("/etc/init.d/picoclaw enable")
+-        end
+-    end
+-    -- Create config directory if not exists
+-    sys.exec("mkdir -p /root/.picoclaw/workspace/skills")
+-    sys.exec("rm -rf /tmp/picoclaw-install")
+-    return true, version
++    return ""
++end
++
++function do_install_picoclaw(_arch)
++    return false, "firmware_managed"
+ end
+ 
+ function get_status()
+@@ -157,7 +341,7 @@
+     local actual_port = nil
+     local port_active = false
+     -- Try to read the actual gateway port from config.json
+-    local cfg = parse_json_file("/root/.picoclaw/config.json")
++    local cfg = parse_json_file(PC_CONFIG_FILE)
+     if cfg then
+         if cfg.gateway and cfg.gateway.port then
+             actual_port = tonumber(cfg.gateway.port)
+@@ -198,18 +382,26 @@
+ end
+ 
+ function get_config()
+-    local f = io.open("/root/.picoclaw/config.json", "r")
+-    if not f then return nil, "Config file not found" end
+-    local c = f:read("*a")
+-    f:close()
+-    return c, nil
++    local raw, err = read_raw_config()
++    if not raw then return nil, err end
++    local ok, obj = pcall(jsonc.parse, raw)
++    if not ok or type(obj) ~= "table" then
++        return nil, "Invalid JSON in config.json"
++    end
++    local masked = mask_secrets(obj)
++    local enc_ok, encoded = pcall(jsonc.stringify, masked, true)
++    if not enc_ok or not encoded then
++        return nil, "Failed to encode masked config"
++    end
++    return encoded, nil
+ end
+ 
+ function get_version_info()
+     local cur_ver = "N/A"
+     local build_time = ""
+     local git_commit = ""
+-    local output = sys.exec("HOME=/root /usr/bin/picoclaw version 2>/dev/null | sed 's/\\x1b\\[[0-9;]*m//g'")
++    local output = is_picoclaw_installed() and sys.exec(PC_ENV_PREFIX .. "/usr/bin/picoclaw version 2>/dev/null") or ""
++    output = strip_ansi(output)
+     if output and output ~= "" then
+         -- Match: "picoclaw 0.2.6 (git: 5f50ae5)"
+         local v, g = output:match("picoclaw%s+([%d.]+)%s*%(%s*git:%s*([a-f0-9]+)%s*%)")
+@@ -223,95 +415,7 @@
+ end
+ 
+ function check_latest_version()
+-    local latest_ver = ""
+-    local latest_url = ""
+-    local err_msg = ""
+-    local cache_file = "/tmp/picoclaw_latest_ver"
+-    local cache_ttl = 21600 -- 6 hours
+-
+-    -- Read cached version (may be stale but still useful as fallback)
+-    local cached_ver = ""
+-    local cached_url = ""
+-    local ts = 0
+-    local cf = io.open(cache_file, "r")
+-    if cf then
+-        local cached = cf:read("*a")
+-        cf:close()
+-        cached_ver = cached:match("^([%d.]+)") or ""
+-        cached_url = cached:match("\n(.+)$") or ""
+-        local tf = io.open(cache_file .. ".ts", "r")
+-        if tf then
+-            ts = tonumber(tf:read("*l")) or 0
+-            tf:close()
+-        end
+-    end
+-    local cache_age = os.time() - ts
+-
+-    -- If cache is fresh, return directly
+-    if cached_ver ~= "" and cache_age < cache_ttl then
+-        return cached_ver, cached_url, ""
+-    end
+-
+-    -- Detect architecture for download URL matching
+-    local arch = "linux_arm64"
+-    local m = sys.exec("uname -m")
+-    if m:find("x86") then arch = "linux_amd64"
+-    elseif m:find("armv7") then arch = "linux_armv7" end
+-
+-    -- Method 1: HEAD request to releases/latest redirect (no API rate limit)
+-    local f = io.popen("curl -sI -L --max-time 8 'https://github.com/sipeed/picoclaw/releases/latest' 2>/dev/null | grep -i '^location:' | tail -1")
+-    if f then
+-        local location = f:read("*a"):match("[Ll]ocation:%s*(.+)")
+-        f:close()
+-        if location then
+-            location = location:match("^%s*(.-)%s*$")
+-            local tag = location:match("/tag/v?([%d%.%-]+[a-z]?[%d]*)$")
+-            if tag then
+-                latest_ver = tag
+-            end
+-        end
+-    end
+-
+-    -- Method 2: Fallback to Tags API (lighter than full release API)
+-    if latest_ver == "" then
+-        local f2 = io.popen("curl -sL --max-time 5 'https://api.github.com/repos/sipeed/picoclaw/tags?per_page=1' 2>/dev/null")
+-        if f2 then
+-            local body = f2:read("*a")
+-            f2:close()
+-            local ok, data = pcall(jsonc.parse, body)
+-            if ok and data and type(data) == "table" and #data > 0 and data[1].name then
+-                latest_ver = data[1].name:gsub("^v", "")
+-            end
+-        end
+-    end
+-
+-    -- Build download URL when we have a version
+-    if latest_ver ~= "" then
+-        latest_url = "https://github.com/sipeed/picoclaw/releases/download/v" .. latest_ver .. "/picoclaw_" .. arch .. ".tar.gz"
+-
+-        -- Update cache
+-        local cf2 = io.open(cache_file, "w")
+-        if cf2 then
+-            cf2:write(latest_ver .. "\n" .. latest_url)
+-            cf2:close()
+-        end
+-        local tf = io.open(cache_file .. ".ts", "w")
+-        if tf then
+-            tf:write(tostring(os.time()))
+-            tf:close()
+-        end
+-    end
+-
+-    -- On failure: return stale cache (if any) instead of showing "checking"
+-    if latest_ver == "" then
+-        if cached_ver ~= "" then
+-            return cached_ver, cached_url, "stale"
+-        else
+-            err_msg = "checking"
+-        end
+-    end
+-
+-    return latest_ver, latest_url, err_msg
++    return "", "", ""
+ end
+ 
+ function get_logs()
+@@ -334,7 +438,8 @@
+     local new_model = defaults and defaults["model_name"]
+     if not new_model or new_model == "" then return end
+ 
+-    local ws_dir = "/root/.picoclaw/workspace"
++    if not is_data_mounted() then return end
++    local ws_dir = PC_WORKSPACE_DIR
+     local changed = false
+ 
+     -- Layer 1 & 2: Update memory .md files (replace old model name)
+@@ -351,8 +456,7 @@
+             local updated = content:gsub("(当前默认模型:%s*)%S+", "%1" .. new_model)
+             updated = updated:gsub("(Default model:%s*)%S+", "%1" .. new_model)
+             if updated ~= content then
+-                local wf = io.open(entry.path, "w")
+-                if wf then wf:write(updated); wf:close() end
++                atomic_write_file(entry.path, updated, 384, true)
+                 changed = true
+             end
+         end
+@@ -397,221 +501,30 @@
+ 
+ -- Find the correct download filename from GitHub release assets
+ -- Dynamically matches architecture, so file name changes won't break updates
+-function find_release_asset_url(version)
+-    local arch, uname_m = get_picoclaw_arch()
+-    if not arch then
+-        return nil, "unsupported_arch:" .. (uname_m or "unknown")
+-    end
+-
+-    -- Build keyword list for matching (order: most specific to least)
+-    local keywords = { arch }
+-    -- Also add uname -m based fallbacks
+-    if uname_m == "aarch64" then
+-        keywords = { arch, "Linux_arm64", "arm64", "aarch64" }
+-    elseif uname_m == "x86_64" then
+-        keywords = { arch, "Linux_x86_64", "x86_64", "amd64" }
+-    elseif uname_m == "armv7l" or uname_m == "armv7" then
+-        keywords = { arch, "Linux_armv7", "armv7" }
+-    elseif uname_m == "mipsel" or uname_m == "mips" then
+-        keywords = { arch, "Linux_mipsle", "mipsle" }
+-    elseif uname_m == "riscv64" then
+-        keywords = { arch, "Linux_riscv64", "riscv64" }
+-    elseif uname_m == "loong64" then
+-        keywords = { arch, "Linux_loong64", "loong64" }
+-    end
+-
+-    local tag = "latest"
+-    if version and version ~= "" then tag = "v" .. version end
+-    local api_url = "https://api.github.com/repos/sipeed/picoclaw/releases/" .. tag
+-    local f = io.popen("curl -sL --max-time 10 '" .. api_url .. "' 2>/dev/null")
+-    if not f then return nil, "api_request_failed" end
+-    local body = f:read("*a")
+-    f:close()
+-
+-    local ok, data = pcall(jsonc.parse, body)
+-    if not ok or not data or not data.assets then
+-        return nil, "parse_failed"
+-    end
+-
+-    -- Prefer tar.gz, then zip, then any other archive
+-    local candidates = {}  -- score -> {name, url, score}
+-    for _, asset in ipairs(data.assets) do
+-        local name = asset.name or ""
+-        -- Must be a picoclaw file
+-        if name:match("^picoclaw_") and not name:match("checksum") then
+-            local matched_keyword = nil
+-            local score = 0
+-            for i, kw in ipairs(keywords) do
+-                if name:find(kw, 1, true) then
+-                    matched_keyword = kw
+-                    score = #keywords - i + 1  -- higher = better match
+-                    break
+-                end
+-            end
+-            if matched_keyword then
+-                -- Prefer tar.gz over other formats
+-                if name:match("%.tar%.gz$") then score = score + 100 end
+-                if name:match("%.zip$") then score = score + 50 end
+-                if not candidates[score] or #candidates[score].name < #name then
+-                    candidates[score] = { name = name, url = asset.browser_download_url, score = score }
+-                end
+-            end
+-        end
+-    end
+-
+-    -- Pick highest score
+-    local best = nil
+-    for _, c in pairs(candidates) do
+-        if not best or c.score > best.score then best = c end
+-    end
+-
+-    if best then
+-        return best.url, nil
+-    end
+-    return nil, "no_matching_asset"
++function find_release_asset_url(_version)
++    return nil, nil
+ end
+ 
+--- Recursive directory removal using Lua (safer than rm -rf)
+ local function rmtree(path)
+-    if nixio.fs.stat(path, "type") == "dir" then
+-        for entry in nixio.fs.dir(path) do
+-            rmtree(path .. "/" .. entry)
+-        end
+-    end
+-    os.remove(path)
++    if not path or path == "" then return end
++    os.execute("rm -rf -- " .. string.format("'%s'", tostring(path):gsub("'", "'\\''")))
+ end
+ 
+--- Escape single quotes for safe shell embedding
+ local function shell_quote(s)
+-    return "'" .. s:gsub("'", "'\\''") .. "'"
++    return "'" .. tostring(s or ""):gsub("'", "'\\''") .. "'"
+ end
+ 
+--- 当前进程 pid，用于隔离并发上传的临时文件
+ local function get_self_pid()
+-    local f = io.open("/proc/self/stat", "r")
+-    if not f then return "0" end
+-    local line = f:read("*l") or ""
+-    f:close()
+-    return line:match("^(%d+)") or "0"
++    if nixio.getpid then return tostring(nixio.getpid()) end
++    return "0"
+ end
+ 
+--- Verify path is under expected prefix (prevent traversal/injection)
+-local function is_safe_tmp_path(path)
+-    if type(path) ~= "string" then return false end
+-    return path:match("^/tmp/luci%-upload") or path:match("^/tmp/")
++function do_upload_install(_upload_path)
++    return false, "firmware_managed"
+ end
+ 
+--- Upload and install PicoClaw binary from local file
+-function do_upload_install(upload_path)
+-    if not upload_path or upload_path == "" then
+-        return false, "no_file"
+-    end
+-    -- Security: only allow LuCI temp upload paths
+-    if not is_safe_tmp_path(upload_path) then
+-        return false, "invalid_path"
+-    end
+-    -- Verify uploaded file exists
+-    local f = io.open(upload_path, "rb")
+-    if not f then return false, "file_not_found" end
+-    f:close()
+-
+-    sys.exec("mkdir -p /tmp/picoclaw-update")
+-
+-    -- Detect archive type from content (not extension)
+-    local head_f = io.open(upload_path, "rb")
+-    local magic = head_f:read(2)
+-    head_f:close()
+-    local is_zip = (magic == "PK")  -- zip starts with PK
+-    local extract_ok = false
+-
+-    if is_zip then
+-        sys.exec("cp " .. shell_quote(upload_path) .. " /tmp/picoclaw-update/upload.zip")
+-        sys.exec("cd /tmp/picoclaw-update && unzip -o upload.zip 2>&1")
+-        extract_ok = nixio.fs.access("/tmp/picoclaw-update/picoclaw")
+-    else
+-        -- Assume tar.gz (or try tar anyway)
+-        sys.exec("cp " .. shell_quote(upload_path) .. " /tmp/picoclaw-update/upload.tar.gz")
+-        sys.exec("cd /tmp/picoclaw-update && tar xzf upload.tar.gz 2>&1")
+-        extract_ok = nixio.fs.access("/tmp/picoclaw-update/picoclaw")
+-    end
+-    -- If not at top level, search subdirectories
+-    if not extract_ok then
+-        local sf = io.popen("find /tmp/picoclaw-update -name 'picoclaw' -type f 2>/dev/null")
+-        if sf then
+-            local found = sf:read("*a"):match("[^\n]+")
+-            sf:close()
+-            if found and found:match("^/tmp/picoclaw%-update/") then
+-                sys.exec("cp " .. shell_quote(found) .. " /tmp/picoclaw-update/picoclaw")
+-                extract_ok = true
+-            end
+-        end
+-    end
+-    if not extract_ok then
+-        sys.exec("rm -rf /tmp/picoclaw-update")
+-        return false, "extract_failed"
+-    end
+-
+-    -- Stop service, install, restart
+-    sys.exec("killall picoclaw 2>/dev/null")
+-    sys.exec("sleep 1")
+-    sys.exec("cp /usr/bin/picoclaw /usr/bin/picoclaw.bak 2>/dev/null")
+-    sys.exec("cp /tmp/picoclaw-update/picoclaw /usr/bin/picoclaw")
+-    sys.exec("chmod +x /usr/bin/picoclaw")
+-    sys.exec("rm -rf /tmp/picoclaw-update")
+-    sys.exec("logger -t picoclaw 'Upload install complete, restarting...'")
+-    sys.exec("/etc/init.d/picoclaw start 2>/dev/null || (HOME=/root /usr/bin/picoclaw gateway >/dev/null 2>&1 &)")
+-    return true, "ok"
+-end
+-
+--- Update PicoClaw binary via GitHub Release (auto-detects architecture)
+ function do_update()
+-    local dl_url, err = find_release_asset_url()
+-    if not dl_url then
+-        sys.exec("logger -t picoclaw 'Update failed: cannot find release asset (" .. (err or "unknown") .. ")'")
+-        return
+-    end
+-    sys.exec("killall picoclaw 2>/dev/null")
+-    sys.exec("sleep 1")
+-    sys.exec("mkdir -p /tmp/picoclaw-update")
+-    sys.exec("curl -L -o /tmp/picoclaw-update/picoclaw.tar.gz '" .. dl_url .. "' --max-time 180 2>&1")
+-    local dl_size = sys.exec("wc -c < /tmp/picoclaw-update/picoclaw.tar.gz 2>/dev/null"):match("^%s*(%d+)")
+-    if not dl_size or tonumber(dl_size) < 5000000 then
+-        sys.exec("logger -t picoclaw 'Update failed: download too small (" .. (dl_size or "0") .. " bytes)'")
+-        sys.exec("rm -rf /tmp/picoclaw-update")
+-        return
+-    end
+-    local ext = dl_url:match("%.([^.]+)$")
+-    local extract_ok = false
+-    if ext == "zip" then
+-        sys.exec("cd /tmp/picoclaw-update && unzip -o picoclaw.tar.gz 2>&1")
+-        extract_ok = nixio.fs.access("/tmp/picoclaw-update/picoclaw")
+-    else
+-        sys.exec("cd /tmp/picoclaw-update && tar xzf picoclaw.tar.gz 2>&1")
+-        extract_ok = nixio.fs.access("/tmp/picoclaw-update/picoclaw")
+-    end
+-    if not extract_ok then
+-        local f = io.popen("find /tmp/picoclaw-update -name 'picoclaw' -type f 2>/dev/null")
+-        if f then
+-            local found = f:read("*a"):match("([^\n]+)")
+-            f:close()
+-            if found and found:match("^/tmp/picoclaw%-update/") then
+-                sys.exec("cp " .. shell_quote(found) .. " /tmp/picoclaw-update/picoclaw")
+-                extract_ok = true
+-            end
+-        end
+-    end
+-    if not extract_ok then
+-        sys.exec("logger -t picoclaw 'Update failed: extraction failed'")
+-        sys.exec("rm -rf /tmp/picoclaw-update")
+-        return
+-    end
+-    sys.exec("cp /usr/bin/picoclaw /usr/bin/picoclaw.bak 2>/dev/null")
+-    sys.exec("cp /tmp/picoclaw-update/picoclaw /usr/bin/picoclaw")
+-    sys.exec("chmod +x /usr/bin/picoclaw")
+-    sys.exec("rm -rf /tmp/picoclaw-update")
+-    sys.exec("logger -t picoclaw 'Update complete, restarting...'")
+-    sys.exec("/etc/init.d/picoclaw start 2>/dev/null || (HOME=/root /usr/bin/picoclaw gateway >/dev/null 2>&1 &)")
+-    sys.exec("sleep 3")
++    return false, "firmware_managed"
+ end
+ 
+ -- Validate CSRF token for POST actions
+@@ -837,7 +750,7 @@
+         skills = {}
+     }
+     -- Cron jobs
+-    local cron_out = sys.exec("HOME=/root /usr/bin/picoclaw cron list 2>/dev/null | sed 's/\\x1b\\[[0-9;]*m//g' | grep -v 'PicoClaw\\|^$\\|████'")
++    local cron_out = (is_picoclaw_installed() and is_data_mounted()) and strip_ansi(sys.exec(PC_ENV_PREFIX .. "/usr/bin/picoclaw cron list 2>/dev/null")) or ""
+     if cron_out and cron_out ~= "" and not cron_out:find("No scheduled") then
+         for line in cron_out:gmatch("[^\n]+") do
+             line = line:match("^%s*(.-)%s*$")
+@@ -847,11 +760,11 @@
+         end
+     end
+     -- Skills
+-    local skill_dir = io.popen("ls /root/.picoclaw/workspace/skills/ 2>/dev/null")
++    local skill_dir = is_data_mounted() and io.popen("ls " .. shell_quote(PC_SKILLS_DIR) .. " 2>/dev/null") or nil
+     if skill_dir then
+         for name in skill_dir:lines() do
+             local desc = ""
+-            local f = io.open("/root/.picoclaw/workspace/skills/" .. name .. "/SKILL.md", "r")
++            local f = io.open(PC_SKILLS_DIR .. "/" .. name .. "/SKILL.md", "r")
+             if f then
+                 local content = f:read("*a")
+                 f:close()
+@@ -867,17 +780,15 @@
+ -- ============================================================
+ -- Chat: Send message via picoclaw agent --message
+ -- ============================================================
+-local CHAT_DIR = "/tmp/picoclaw-chat"
++local CHAT_DIR = PC_STATE_DIR .. "/chat"
+ local CHAT_HISTORY_FILE = CHAT_DIR .. "/history.json"
+ 
+--- Ensure chat directory exists
+ local function ensure_chat_dir()
+-    sys.exec("mkdir -p '" .. CHAT_DIR .. "'")
++    return ensure_data_dir(CHAT_DIR)
+ end
+ 
+--- Read chat history from file
+ local function read_chat_history()
+-    ensure_chat_dir()
++    if not is_data_mounted() then return {} end
+     local f = io.open(CHAT_HISTORY_FILE, "r")
+     if not f then return {} end
+     local content = f:read("*a")
+@@ -888,175 +799,126 @@
+     return {}
+ end
+ 
+--- Write chat history to file
+ local function write_chat_history(history)
+-    ensure_chat_dir()
+-    local f = io.open(CHAT_HISTORY_FILE, "w")
+-    if f then
+-        f:write(require("luci.jsonc").stringify(history))
+-        f:close()
+-    end
++    if not is_data_mounted() then return false end
++    local ok, encoded = pcall(jsonc.stringify, history)
++    if not ok or not encoded then return false end
++    return atomic_write_file(CHAT_HISTORY_FILE, encoded, 384, true)
+ end
+ 
+--- Sanitize user input (prevent command injection)
+ local function sanitize_input(s)
+     if not s then return "" end
+-    s = tostring(s)
+-    -- Remove shell metacharacters that could be dangerous
+-    s = s:gsub("[`$]", "")
+-    -- Limit length
+-    if #s > 2000 then s = s:sub(1, 2000) end
++    s = tostring(s):gsub("%z", "")
++    if #s > 4000 then s = s:sub(1, 4000) end
+     return s
+ end
+ 
++local function clean_agent_reply(reply)
++    reply = tostring(reply or ""):gsub("\27%[[0-9;]*m", "")
++    reply = reply:gsub("\r", "")
++    local clean_lines = {}
++    for line in reply:gmatch("[^\n]+") do
++        if not line:match("^[%s█╗╔═║╚╝╠╣╦╩╬]*$") then
++            table.insert(clean_lines, line)
++        end
++    end
++    return (table.concat(clean_lines, "\n"):match("^%s*(.-)%s*$") or "")
++end
++
+ function action_chat_send()
++    if not check_csrf() then return end
+     http.prepare_content("application/json")
+-    local msg = http.formvalue("message") or ""
+-    if msg == "" then
++    if not is_data_mounted() then
++        http.write_json({error = "data partition unavailable"})
++        return
++    end
++    local msg = sanitize_input(http.formvalue("message") or "")
++    if trim(msg) == "" then
+         http.write_json({error = "empty message"})
+         return
+     end
+ 
+-    -- Check picoclaw is running
+     local st = get_status()
+     if not st.running then
+         http.write_json({error = "picoclaw not running"})
+         return
+     end
+ 
+-    msg = sanitize_input(msg)
++    local ok_dir = ensure_chat_dir()
++    if not ok_dir then
++        http.write_json({error = "chat spool unavailable"})
++        return
++    end
+ 
+-    -- Read existing history
+     local history = read_chat_history()
+-
+-    -- Add user message to history
+     table.insert(history, {role = "user", content = msg, time = os.time()})
+     write_chat_history(history)
+ 
+-    -- Create a unique task file
+-    local task_id = tostring(os.time()) .. tostring(math.random(1000, 9999))
+-    local result_file = CHAT_DIR .. "/result_" .. task_id
++    math.randomseed(os.time() + tonumber(get_self_pid() or "0"))
++    local task_id = tostring(os.time()) .. "_" .. tostring(math.random(100000, 999999))
++    local req_file = CHAT_DIR .. "/req_" .. task_id .. ".msg"
+     local status_file = CHAT_DIR .. "/status_" .. task_id
+ 
+-    -- Write "running" status
+-    local sf = io.open(status_file, "w")
+-    if sf then sf:write("running"); sf:close() end
+-
+-    -- Launch picoclaw agent in background (must run from /root to find config)
+-    local escaped_msg = msg:gsub("'", "'\\''")
+-    local cmd = "HOME=/root picoclaw agent --message '" .. escaped_msg .. "' > '" .. result_file .. "' 2>&1 &"
+-    os.execute(cmd)
++    local ok_s = atomic_write_file(status_file, "queued", 384, true)
++    local ok_r = atomic_write_file(req_file, msg, 384, true)
++    if not (ok_s and ok_r) then
++        os.remove(status_file)
++        os.remove(req_file)
++        http.write_json({error = "failed to enqueue chat request"})
++        return
++    end
+ 
+     http.write_json({ok = true, task_id = task_id})
+ end
+ 
+ function action_chat_poll()
++    if not check_csrf() then return end
+     http.prepare_content("application/json")
+-    local task_id = http.formvalue("task_id") or ""
+-    if task_id == "" then
+-        http.write_json({error = "no task_id"})
++    if not is_data_mounted() then
++        http.write_json({error = "data partition unavailable"})
+         return
+     end
+-
+-    -- Sanitize task_id (only digits)
+-    task_id = task_id:gsub("[^%d]", "")
+-    if task_id == "" then
++    local task_id = tostring(http.formvalue("task_id") or "")
++    if task_id == "" or not task_id:match("^[0-9A-Za-z_]+$") then
+         http.write_json({error = "invalid task_id"})
+         return
+     end
+ 
+     local status_file = CHAT_DIR .. "/status_" .. task_id
+     local result_file = CHAT_DIR .. "/result_" .. task_id
++    local recorded_file = CHAT_DIR .. "/recorded_" .. task_id
+ 
+-    -- Check status
+     local sf = io.open(status_file, "r")
+     if not sf then
+         http.write_json({status = "not_found"})
+         return
+     end
+-    local status = sf:read("*l") or ""
++    local status = trim(sf:read("*l") or "")
+     sf:close()
+ 
+-    if status == "running" then
+-        -- Check if the process is still alive
+-        local ps_out = sys.exec("ps | grep 'picoclaw agent' | grep -v grep")
+-        if ps_out == "" then
+-            -- Process finished but status file wasn't updated
+-            local rf = io.open(result_file, "r")
+-            local reply = ""
+-            if rf then
+-                reply = rf:read("*a")
+-                rf:close()
+-            end
+-            -- Update status
+-            local wf = io.open(status_file, "w")
+-            if wf then wf:write("done"); wf:close() end
+-
+-            -- Add assistant reply to history
+-            if reply ~= "" then
+-                local history = read_chat_history()
+-                -- Strip ANSI escape codes using pure Lua (safer than echo+sed shell injection)
+-                reply = reply:gsub("\x1b%[[0-9;]*m", "")
+-                -- Also strip carriage returns and the banner
+-                reply = reply:gsub("\r", "")
+-                -- Remove empty lines and the banner lines
+-                local clean_lines = {}
+-                for line in reply:gmatch("[^\n]+") do
+-                    -- Skip banner lines (contain only block characters)
+-                    if not line:match("^[%s█╗╔═║╚╝╠╣╦╩╬]*$") then
+-                        table.insert(clean_lines, line)
+-                    end
+-                end
+-                reply = table.concat(clean_lines, "\n"):match("^%s*(.-)%s*$") or ""
+-                table.insert(history, {role = "assistant", content = reply, time = os.time()})
+-                write_chat_history(history)
+-            end
++    if status == "queued" or status == "running" then
++        http.write_json({status = "running"})
++        return
++    end
+ 
+-            http.write_json({status = "done", reply = reply})
+-        else
+-            http.write_json({status = "running"})
+-        end
+-    else
+-        -- Done or error
+-        local rf = io.open(result_file, "r")
+-        local reply = ""
+-        if rf then
+-            reply = rf:read("*a")
+-            rf:close()
+-        end
+-        reply = reply:gsub("\x1b%[[0-9;]*m", "")
+-        reply = reply:match("^%s*(.-)%s*$") or ""
+-        http.write_json({status = status, reply = reply})
++    local rf = io.open(result_file, "r")
++    local reply = ""
++    if rf then
++        reply = rf:read("*a") or ""
++        rf:close()
++    end
++    reply = clean_agent_reply(reply)
++    if reply ~= "" and not nixio.fs.access(recorded_file) then
++        local history = read_chat_history()
++        table.insert(history, {role = "assistant", content = reply, time = os.time()})
++        write_chat_history(history)
++        atomic_write_file(recorded_file, "1", 384, true)
+     end
++    http.write_json({status = status, reply = reply})
+ end
+ 
+ function action_do()
+-    -- 必须在 check_csrf() 之前注册文件处理器：
+-    -- check_csrf() 内部调用 http.formvalue("token") 会触发 multipart 请求体的惰性解析，
+-    -- 此刻若没有 filehandler，上传的文件内容会被直接丢弃。
+-    -- 而 http.formvalue() 对 <input type="file"> 返回的是 table 而非路径，
+-    -- 旧代码把它传给 is_safe_tmp_path 就会在 path:match 处崩溃。
+-    local upload_tmp = "/tmp/picoclaw-upload-" .. get_self_pid() .. ".archive"
+-    local upload_received = false
+-    local upload_fp
+-
+-    http.setfilehandler(function(meta, chunk, eof)
+-        if not upload_fp and meta and meta.name == "picoclaw_file" then
+-            upload_fp = io.open(upload_tmp, "wb")
+-        end
+-        if upload_fp and chunk then
+-            upload_fp:write(chunk)
+-            upload_received = true
+-        end
+-        if upload_fp and eof then
+-            upload_fp:close()
+-            upload_fp = nil
+-        end
+-    end)
+-
+     if not check_csrf() then
+-        if upload_fp then upload_fp:close() upload_fp = nil end
+-        os.remove(upload_tmp)
+         return
+     end
+ 
+@@ -1065,35 +927,17 @@
+     local ok = true
+ 
+     if action == "start" then
+-        sys.exec("/etc/init.d/picoclaw start")
++        sys.exec("/etc/init.d/picoclaw start >/dev/null 2>&1")
+         msg = "服务正在启动..."
+     elseif action == "stop" then
+-        sys.exec("/etc/init.d/picoclaw stop; killall picoclaw 2>/dev/null")
++        sys.exec("/etc/init.d/picoclaw stop >/dev/null 2>&1")
+         msg = "服务已停止。"
+     elseif action == "restart" then
+-        sys.exec("/etc/init.d/picoclaw stop; killall picoclaw 2>/dev/null; sleep 1; /etc/init.d/picoclaw start")
++        sys.exec("/etc/init.d/picoclaw restart >/dev/null 2>&1")
+         msg = "服务已重启。"
+-    elseif action == "install_picoclaw" then
+-        local arch, raw_arch = get_picoclaw_arch()
+-        if not arch then
+-            msg = "错误：不支持的架构 (" .. (raw_arch or "unknown") .. ")"
+-            ok = false
+-        else
+-            local success, result = do_install_picoclaw(arch)
+-            if success then
+-                msg = "PicoClaw v" .. tostring(result) .. " 安装成功！正在启动服务..."
+-                sys.exec("/etc/init.d/picoclaw start")
+-            elseif result == "download_failed" then
+-                msg = "错误：下载失败，请检查网络连接（可能无法访问 GitHub）"
+-                ok = false
+-            elseif result == "extract_failed" then
+-                msg = "错误：解压失败，文件可能已损坏"
+-                ok = false
+-            else
+-                msg = "错误：安装失败"
+-                ok = false
+-            end
+-        end
++    elseif action == "install_picoclaw" or action == "update" or action == "upload_install" then
++        msg = PC_FIRMWARE_UPDATE_MSG
++        ok = false
+     elseif action == "autostart_on" then
+         sys.exec("/etc/init.d/picoclaw enable 2>/dev/null")
+         msg = "已启用开机自动启动。"
+@@ -1102,70 +946,65 @@
+         msg = "已关闭开机自动启动。"
+     elseif action == "save_config" or action == "save_form_config" then
+         local config = http.formvalue("config") or ""
+-        if config ~= "" then
+-            -- Validate JSON before saving
+-            local valid, cfg_obj = pcall(jsonc.parse, config)
+-            if not valid then
++        if not is_data_mounted() then
++            msg = "错误：/data 未挂载，拒绝写入配置"
++            ok = false
++        elseif config == "" then
++            msg = "错误：配置内容为空"
++            ok = false
++        else
++            local valid, new_obj = pcall(jsonc.parse, config)
++            if not valid or type(new_obj) ~= "table" then
+                 msg = "错误：JSON 格式无效"
+                 ok = false
+             else
+-                -- 0.3.1 起严格校验字段：先备份，写盘后用 CLI 试解析，失败就回滚
+-                sys.exec("cp /root/.picoclaw/config.json /tmp/picoclaw-config.prev 2>/dev/null")
+-                local f = io.open("/root/.picoclaw/config.json", "w")
+-                if f then
+-                    f:write(config)
+-                    f:close()
+-                    local probe = strip_ansi(sys.exec("HOME=/root /usr/bin/picoclaw model 2>&1"))
+-                    if probe:find("Failed to load config", 1, true) or probe:find("unknown field", 1, true) then
+-                        sys.exec("cp /tmp/picoclaw-config.prev /root/.picoclaw/config.json 2>/dev/null")
+-                        local detail = ""
+-                        local m = probe:match("unknown field%(s%):%s*([^\n]+)")
+-                        if m then detail = "：" .. m end
+-                        msg = "错误：PicoClaw 拒绝了这份配置" .. detail .. "，已回滚到上一版"
++                local prev_raw = read_raw_config()
++                local old_obj = nil
++                if prev_raw and prev_raw ~= "" then
++                    local ok_old, parsed_old = pcall(jsonc.parse, prev_raw)
++                    if ok_old and type(parsed_old) == "table" then
++                        old_obj = parsed_old
++                    end
++                end
++                if old_obj then
++                    restore_masked_secrets(new_obj, old_obj)
++                    merge_unknown_fields(new_obj, old_obj)
++                end
++                local enc_ok, encoded = pcall(jsonc.stringify, new_obj, true)
++                if not enc_ok or not encoded then
++                    msg = "错误：配置序列化失败"
++                    ok = false
++                else
++                    local wok, werr = atomic_write_file(PC_CONFIG_FILE, encoded, 384, true)
++                    if not wok then
++                        msg = "错误：无法写入配置文件 (" .. tostring(werr) .. ")"
+                         ok = false
+                     else
+-                        -- Sync workspace memory files so PicoClaw's AI context reflects the new model
+-                        sync_workspace_memory(cfg_obj)
+-                        sys.exec("/etc/init.d/picoclaw stop; killall picoclaw 2>/dev/null; sleep 1; /etc/init.d/picoclaw start")
+-                        msg = "配置已保存，服务已重启！"
++                        local rollback = false
++                        local detail = ""
++                        if is_picoclaw_installed() then
++                            local probe = strip_ansi(sys.exec(PC_ENV_PREFIX .. "/usr/bin/picoclaw model 2>&1"))
++                            if probe:find("Failed to load config", 1, true) or probe:find("unknown field", 1, true) then
++                                rollback = true
++                                local m = probe:match("unknown field%(s%):%s*([^\n]+)")
++                                if m then detail = "：" .. m end
++                            end
++                        end
++                        if rollback then
++                            if prev_raw then
++                                atomic_write_file(PC_CONFIG_FILE, prev_raw, 384, true)
++                            end
++                            msg = "错误：PicoClaw 拒绝了这份配置" .. detail .. "，已回滚到上一版"
++                            ok = false
++                        else
++                            tighten_sensitive_files()
++                            sync_workspace_memory(new_obj)
++                            restart_picoclaw()
++                            msg = "配置已保存，服务已重启！"
++                        end
+                     end
+-                else
+-                    msg = "错误：无法写入配置文件"
+-                    ok = false
+                 end
+             end
+-        else
+-            msg = "错误：配置内容为空"
+-            ok = false
+-        end
+-    elseif action == "update" then
+-        do_update()
+-        msg = "更新完成，服务已重启！"
+-    elseif action == "upload_install" then
+-        -- 文件内容已由上面的 setfilehandler 写入 upload_tmp。
+-        -- http.formvalue("picoclaw_file") 对文件字段返回 table，不能再用。
+-        if not upload_received then
+-            os.remove(upload_tmp)
+-            msg = "错误：未选择文件"
+-            ok = false
+-        else
+-            local success, result = do_upload_install(upload_tmp)
+-            os.remove(upload_tmp)
+-            if success then
+-                msg = "上传安装成功！服务已重启。"
+-            elseif result == "invalid_path" then
+-                msg = "错误：上传路径无效"
+-                ok = false
+-            elseif result == "file_not_found" then
+-                msg = "错误：上传文件不存在"
+-                ok = false
+-            elseif result == "extract_failed" then
+-                msg = "错误：解压失败，请确认文件是有效的 picoclaw 安装包（tar.gz 或 zip）"
+-                ok = false
+-            else
+-                msg = "错误：安装失败"
+-                ok = false
+-            end
+         end
+     elseif action == "refresh_logs" then
+         -- Just redirect to main page to refresh logs (GET with CSRF already validated)
+@@ -1212,7 +1051,7 @@
+             if skill_name:match("^[%w_%-%.]+$") then
+                 local skill_path = PC_SKILLS_DIR .. "/" .. skill_name
+                 -- 先走 CLI，能同步 skills store；CLI 说找不到就直接删目录
+-                sys.exec("HOME=/root /usr/bin/picoclaw skills remove " .. shell_quote(skill_name) .. " >/dev/null 2>&1")
++                if is_picoclaw_installed() and is_data_mounted() then sys.exec(PC_ENV_PREFIX .. "/usr/bin/picoclaw skills remove " .. shell_quote(skill_name) .. " >/dev/null 2>&1") end
+                 if nixio.fs.access(skill_path .. "/SKILL.md") then
+                     rmtree(skill_path)
+                 end
+@@ -1228,75 +1067,9 @@
+         else
+             msg = "错误：未指定技能"; ok = false
+         end
+-    elseif action == "install_preset_one" then
+-        local skill_name = trim(http.formvalue("skill_name"))
+-        local src = PC_PRESET_DIR .. "/" .. skill_name
+-        local dst = PC_SKILLS_DIR .. "/" .. skill_name
+-        if not skill_name:match("^[%w_%-%.]+$") then
+-            msg = "错误：技能名称无效"; ok = false
+-        elseif not nixio.fs.access(src .. "/SKILL.md") then
+-            msg = "错误：没有这个内置技能"; ok = false
+-        else
+-            sys.exec("mkdir -p " .. shell_quote(PC_SKILLS_DIR) .. " && cp -r " .. shell_quote(src) .. " " .. shell_quote(PC_SKILLS_DIR) .. "/")
+-            if nixio.fs.access(dst .. "/SKILL.md") then
+-                msg = "已安装内置技能: " .. skill_name
+-            else
+-                msg = "错误：复制失败"; ok = false
+-            end
+-        end
+-    elseif action == "import_skill" then
+-        local skill_name = http.formvalue("skill_name") or ""
+-        local skill_content = http.formvalue("skill_content") or ""
+-        if skill_name ~= "" and skill_content ~= "" then
+-            if skill_name:match("^[%w_%-]+$") then
+-                local skill_dir = "/root/.picoclaw/workspace/skills/" .. skill_name
+-                sys.exec("mkdir -p '" .. skill_dir .. "'")
+-                local f = io.open(skill_dir .. "/SKILL.md", "w")
+-                if f then
+-                    f:write(skill_content)
+-                    f:close()
+-                    msg = "技能已导入: " .. skill_name
+-                else
+-                    msg = "错误：无法写入文件"; ok = false
+-                end
+-            else
+-                msg = "错误：技能名称仅允许字母、数字、下划线和连字符"; ok = false
+-            end
+-        else
+-            msg = "错误：请填写技能名称和内容"; ok = false
+-        end
+-    elseif action == "install_preset_skills" then
+-        -- Install built-in preset skills
+-        local preset_skills_dir = "/usr/lib/lua/luci/picoclaw-skills/"
+-        local target_dir = "/root/.picoclaw/workspace/skills/"
+-        local installed = {}
+-        local found = io.popen("ls '" .. preset_skills_dir .. "' 2>/dev/null")
+-        if found then
+-            for name in found:lines() do
+-                name = name:match("^%s*(.-)%s*$")
+-                if name and name ~= "" and name:match("^[%w_%-]+$") then
+-                    local src = preset_skills_dir .. name .. "/SKILL.md"
+-                    local src_f = io.open(src, "r")
+-                    if src_f then
+-                        local content = src_f:read("*a")
+-                        src_f:close()
+-                        sys.exec("mkdir -p '" .. target_dir .. name .. "'")
+-                        local dst_f = io.open(target_dir .. name .. "/SKILL.md", "w")
+-                        if dst_f then
+-                            dst_f:write(content)
+-                            dst_f:close()
+-                            table.insert(installed, name)
+-                        end
+-                    end
+-                end
+-            end
+-            found:close()
+-        end
+-        if #installed > 0 then
+-            msg = "已安装预设技能: " .. table.concat(installed, ", ")
+-        else
+-            msg = "未找到预设技能（可能未安装 luci-app-picoclaw 的完整包）"; ok = false
+-        end
++    elseif action == "install_preset_one" or action == "import_skill" or action == "install_preset_skills" then
++        msg = PC_SKILLS_DISABLED_MSG
++        ok = false
+     -- ===== 定时任务 =====
+     elseif action == "cron_add" then
+         local name = trim(http.formvalue("job_name"))
+@@ -1315,7 +1088,7 @@
+         elseif mode == "every" and (every < 10 or every > 2592000) then
+             msg = "错误：间隔需在 10 秒到 30 天之间"; ok = false
+         else
+-            local cmd = "HOME=/root /usr/bin/picoclaw cron add --name " .. shell_quote(name)
++            local cmd = PC_ENV_PREFIX .. "/usr/bin/picoclaw cron add --name " .. shell_quote(name)
+                     .. " --message " .. shell_quote(message)
+             if mode == "cron" then
+                 cmd = cmd .. " --cron " .. shell_quote(expr)
+@@ -1338,7 +1111,7 @@
+         if not id:match("^[%w]+$") then
+             msg = "错误：任务 ID 无效"; ok = false
+         else
+-            local out = sys.exec("HOME=/root /usr/bin/picoclaw cron " .. (want and "enable" or "disable") .. " " .. id .. " 2>&1")
++            local out = sys.exec(PC_ENV_PREFIX .. "/usr/bin/picoclaw cron " .. (want and "enable" or "disable") .. " " .. id .. " 2>&1")
+             if strip_ansi(out):find("✓", 1, true) then
+                 restart_picoclaw()
+                 msg = (want and "任务已启用" or "任务已禁用") .. "，PicoClaw 已重启"
+@@ -1351,7 +1124,7 @@
+         if not id:match("^[%w]+$") then
+             msg = "错误：任务 ID 无效"; ok = false
+         else
+-            local out = sys.exec("HOME=/root /usr/bin/picoclaw cron remove " .. id .. " 2>&1")
++            local out = sys.exec(PC_ENV_PREFIX .. "/usr/bin/picoclaw cron remove " .. id .. " 2>&1")
+             if strip_ansi(out):find("✓", 1, true) then
+                 restart_picoclaw()
+                 msg = "任务已删除，PicoClaw 已重启"
+@@ -1375,7 +1148,7 @@
+         elseif transport ~= "stdio" and not target:match("^https?://") then
+             msg = "错误：http/sse 传输需要 http(s):// 开头的 URL"; ok = false
+         else
+-            local cmd = "HOME=/root /usr/bin/picoclaw mcp add " .. shell_quote(name) .. " " .. shell_quote(target)
++            local cmd = PC_ENV_PREFIX .. "/usr/bin/picoclaw mcp add " .. shell_quote(name) .. " " .. shell_quote(target)
+             if transport == "stdio" then
+                 for a in arg_txt:gmatch("%S+") do
+                     cmd = cmd .. " " .. shell_quote(a)
+@@ -1396,6 +1169,7 @@
+             end
+             local out = sys.exec(cmd .. " --force 2>&1")
+             if strip_ansi(out):find("✓", 1, true) then
++                tighten_sensitive_files()
+                 restart_picoclaw()
+                 msg = "MCP 服务器「" .. name .. "」已保存，PicoClaw 已重启"
+             else
+@@ -1407,8 +1181,9 @@
+         if not name:match("^[%w_%-%.]+$") then
+             msg = "错误：名称无效"; ok = false
+         else
+-            local out = sys.exec("HOME=/root /usr/bin/picoclaw mcp remove " .. shell_quote(name) .. " 2>&1")
++            local out = sys.exec(PC_ENV_PREFIX .. "/usr/bin/picoclaw mcp remove " .. shell_quote(name) .. " 2>&1")
+             if strip_ansi(out):find("✓", 1, true) or strip_ansi(out):find("removed", 1, true) then
++                tighten_sensitive_files()
+                 restart_picoclaw()
+                 msg = "MCP 服务器「" .. name .. "」已删除，PicoClaw 已重启"
+             else
+@@ -1417,30 +1192,18 @@
+         end
+     -- ===== 技能 =====
+     elseif action == "skill_install" then
+-        local spec = trim(http.formvalue("skill_spec"))
+-        local registry = trim(http.formvalue("skill_registry"))
+-        if spec == "" or not spec:match("^[%w_%-%./:]+$") then
+-            msg = "错误：请填写 作者/仓库/技能 或注册表中的 slug（只允许字母数字和 . _ - / :）"; ok = false
+-        else
+-            local cmd = "timeout 45 env HOME=/root /usr/bin/picoclaw skills install "
+-            if registry ~= "" then cmd = cmd .. "--registry " .. shell_quote(registry) .. " " end
+-            local out = sys.exec(cmd .. shell_quote(spec) .. " 2>&1")
+-            local has_dir = nixio.fs.access(PC_SKILLS_DIR .. "/" .. (spec:match("([^/]+)$") or spec) .. "/SKILL.md")
+-            if strip_ansi(out):find("✓", 1, true) or has_dir then
+-                msg = "技能「" .. spec .. "」安装完成"
+-            else
+-                msg = "错误：" .. (last_line(out) ~= "" and last_line(out) or "安装失败（可能无法访问 GitHub / clawhub）"); ok = false
+-            end
+-        end
++        msg = PC_SKILLS_DISABLED_MSG
++        ok = false
+     -- ===== 模型 =====
+     elseif action == "model_set_default" then
+         local name = trim(http.formvalue("model_name"))
+         if not name:match("^[%w_%-%.]+$") then
+             msg = "错误：模型名无效"; ok = false
+         else
+-            local out = sys.exec("HOME=/root /usr/bin/picoclaw model " .. shell_quote(name) .. " 2>&1")
++            local out = sys.exec(PC_ENV_PREFIX .. "/usr/bin/picoclaw model " .. shell_quote(name) .. " 2>&1")
+             local line = last_line(out)
+             if strip_ansi(out):find("default", 1, true) or strip_ansi(out):find("✓", 1, true) then
++                tighten_sensitive_files()
+                 restart_picoclaw()
+                 msg = "默认模型已切换为 " .. name .. "，PicoClaw 已重启"
+             else
+@@ -1488,12 +1251,13 @@
+         elseif not base:match("^https?://") then
+             msg = "错误：API Base 需要 http(s):// 开头"; ok = false
+         else
+-            local cmd = "HOME=/root /usr/bin/picoclaw model add -b " .. shell_quote(base)
++            local cmd = PC_ENV_PREFIX .. "/usr/bin/picoclaw model add -b " .. shell_quote(base)
+                     .. " -k " .. shell_quote(key)
+                     .. " -m " .. shell_quote(mid)
+                     .. " -n " .. shell_quote(name) .. " 2>&1"
+             local out = sys.exec(cmd)
+             if strip_ansi(out):find("✓", 1, true) or strip_ansi(out):find("Saved", 1, true) then
++                tighten_sensitive_files()
+                 restart_picoclaw()
+                 msg = "模型「" .. name .. "」已添加并设为默认，PicoClaw 已重启"
+             else
+@@ -1513,11 +1277,8 @@
+ -- v0.3.1 新增管理页：定时任务 / MCP / 技能 / 模型与认证
+ -- 数据源全部直接读文件（比每次起 picoclaw 快），写操作走 CLI
+ -- ============================================================
+-PC_CONFIG_FILE = "/root/.picoclaw/config.json"
+-PC_CRON_FILE = "/root/.picoclaw/workspace/cron/jobs.json"
+-PC_SKILLS_DIR = "/root/.picoclaw/workspace/skills"
++-- Paths are defined once at the top of the controller under /data/agents/picoclaw.
+ PC_PRESET_DIR = "/usr/lib/lua/luci/picoclaw-skills"
+-PC_SEC_FILE = "/root/.picoclaw/.security.yml"
+ 
+ function trim(s)
+     return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+@@ -1545,7 +1306,7 @@
+ 
+ -- cron jobs 和配置都只在进程启动时读取，改完必须重启才生效
+ function restart_picoclaw()
+-    sys.exec("/etc/init.d/picoclaw stop >/dev/null 2>&1; killall picoclaw >/dev/null 2>&1; sleep 1; /etc/init.d/picoclaw start >/dev/null 2>&1")
++    sys.exec("/etc/init.d/picoclaw restart >/dev/null 2>&1")
+ end
+ 
+ local function fmt_ts(ms)
+@@ -1651,11 +1412,10 @@
+             changed = true
+         end
+     end
+-    if changed then
++    if changed and is_data_mounted() then
+         local ok, out = pcall(jsonc.stringify, data)
+         if ok and out then
+-            local f = io.open(store, "w")
+-            if f then f:write(out) f:close() end
++            atomic_write_file(store, out, 384, true)
+         end
+     end
+ end
+@@ -1770,7 +1530,8 @@
+ 
+ -- auth 状态要起一次二进制，缓存 60 秒
+ function get_auth_summary()
+-    local cache = "/tmp/picoclaw_auth_cache.txt"
++    if not is_data_mounted() or not is_picoclaw_installed() then return "" end
++    local cache = PC_AUTH_CACHE
+     local st = nixio.fs.stat(cache)
+     if st and st.mtime and (os.time() - st.mtime) < 60 then
+         local f = io.open(cache, "r")
+@@ -1780,7 +1541,7 @@
+             return t
+         end
+     end
+-    local raw = sys.exec("HOME=/root /usr/bin/picoclaw auth status 2>&1")
++    local raw = sys.exec(PC_ENV_PREFIX .. "/usr/bin/picoclaw auth status 2>&1")
+     local keep = {}
+     for line in strip_ansi(raw):gmatch("[^\n]+") do
+         local bad = false
+@@ -1791,8 +1552,7 @@
+         if not bad and line ~= "" then keep[#keep + 1] = line end
+     end
+     local text = table.concat(keep, "\n")
+-    local f = io.open(cache, "w")
+-    if f then f:write(text) f:close() end
++    atomic_write_file(cache, text, 384, true)
+     return text
+ end
+ 
+@@ -1814,11 +1574,8 @@
+     local new_txt = txt:sub(1, e1 - 1) .. '"enabled": ' .. target .. txt:sub(e2 + 1)
+     local ok, parsed = pcall(jsonc.parse, new_txt)
+     if not ok or type(parsed) ~= "table" then return false, "改写后 JSON 无效，已取消" end
+-    sys.exec("cp " .. PC_CONFIG_FILE .. " " .. PC_CONFIG_FILE .. ".luci.bak")
+-    local w = io.open(PC_CONFIG_FILE, "w")
+-    if not w then return false, "无法写入配置" end
+-    w:write(new_txt)
+-    w:close()
++    local wok = atomic_write_file(PC_CONFIG_FILE, new_txt, 384, true)
++    if not wok then return false, "无法写入配置" end
+     return true, target
+ end
+ 
+@@ -1849,11 +1606,8 @@
+     end
+     local ok, parsed = pcall(jsonc.parse, new_txt)
+     if not ok or type(parsed) ~= "table" then return false, "改写后 JSON 无效，已取消" end
+-    sys.exec("cp " .. PC_CONFIG_FILE .. " " .. PC_CONFIG_FILE .. ".luci.bak")
+-    local w = io.open(PC_CONFIG_FILE, "w")
+-    if not w then return false, "无法写入配置" end
+-    w:write(new_txt)
+-    w:close()
++    local wok = atomic_write_file(PC_CONFIG_FILE, new_txt, 384, true)
++    if not wok then return false, "无法写入配置" end
+     return true, value
+ end
+ 
+@@ -1912,7 +1666,7 @@
+     -- We check security.yml for weixin auth token to detect "configured" state.
+     local weixin_status = "none"
+     local weixin_configured = false
+-    local config = parse_json_file("/root/.picoclaw/config.json")
++    local config = parse_json_file(PC_CONFIG_FILE)
+     if config then
+         -- v0.2.7+: config.channel_list.weixin; older: config.channels.weixin
+         local channels = config.channel_list or config.channels or {}
+@@ -1931,7 +1685,7 @@
+             else
+                 -- Check if weixin has been authenticated by looking for auth data in security.yml
+                 -- After `picoclaw auth weixin`, security.yml will have weixin.settings with token
+-                local sec_file = io.open("/root/.picoclaw/.security.yml", "r")
++                local sec_file = io.open(PC_SEC_FILE, "r")
+                 if sec_file then
+                     local sec_content = sec_file:read("*a")
+                     sec_file:close()
+@@ -1997,7 +1751,7 @@
+         latest_url = html_escape(latest_url),
+         has_update = has_update,
+         check_err = check_err,
+-        config_content = html_escape(config_content or ""),
++        config_content = html_escape(config_content or "{}"),
+         config_json_safe = js_escape(config_content or "{}"),
+         weixin_status = weixin_status,
+         weixin_configured = weixin_configured,
+diff -ruN a/luci/view/picoclaw/main.htm b/luci/view/picoclaw/main.htm
+--- a/luci/view/picoclaw/main.htm	2026-12-21 08:40:31.443398661 -0500
++++ b/luci/view/picoclaw/main.htm	2026-12-21 08:40:31.444028762 -0500
+@@ -205,11 +205,7 @@
+         <div style="display:flex;justify-content:space-between;padding:4px 0"><span style="color:#888">下载版本</span><span style="font-weight:600;color:#333">picoclaw_<%=picoclaw_arch%>.tar.gz</span></div>
+       </div>
+       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+-        <form method="post" action="<%=action_url%>" style="display:inline">
+-          <input type="hidden" name="token" value="<%=csrf_token%>">
+-          <input type="hidden" name="action" value="install_picoclaw">
+-          <button type="submit" class="pc-btn green" style="padding:10px 28px;font-size:15px" onclick="this.disabled=true;this.innerHTML='&#8987; 安装中...';this.style.opacity='0.7'" data-i18n="install_picoclaw">&#9889; 一键安装 PicoClaw</button>
+-        </form>
++        <div class="pc-hint" style="color:#666">固件内建 PicoClaw 二进制，不支持网页下载或覆盖安装；请通过 sysupgrade 更新。</div>
+         <span style="font-size:12px;color:#999" data-i18n="install_tip">将从 GitHub 自动下载并安装（需要网络连接）</span>
+       </div>
+       <% else %>
+@@ -227,49 +223,18 @@
+ <!-- Version Card -->
+ <div class="pc-card">
+   <h3 data-i18n="version_info">&#128240; 版本与更新</h3>
+-  <% if has_update then %>
+-  <div class="update-banner available">
+-    <div class="update-icon">&#128679;</div>
+-    <div class="update-text">
+-      <strong data-i18n="update_available">发现新版本</strong>
+-      <div class="detail">v<%=cur_ver%> → v<%=latest_ver%></div>
+-    </div>
+-    <form method="post" action="<%=action_url%>" style="display:inline;flex-shrink:0">
+-      <input type="hidden" name="token" value="<%=csrf_token%>">
+-      <input type="hidden" name="action" value="update">
+-      <button type="submit" class="pc-btn purple" onclick="return confirm(I('confirm_update'))" data-i18n="update_now">立即更新</button>
+-    </form>
+-  </div>
+-  <% elseif latest_ver ~= "" and not has_update then %>
+   <div class="update-banner latest">
+-    <div class="update-icon">&#9989;</div>
+-    <div class="update-text">
+-      <strong data-i18n="latest_version">已是最新版本</strong>
+-      <div class="detail">v<%=cur_ver%></div>
++    <div class="icon">&#128274;</div>
++    <div class="info">
++      <strong>固件内建版本管理</strong>
++      <div class="detail">PicoClaw 二进制随固件锁定打包，请通过 sysupgrade 更新；网页更新和本地上传已禁用。</div>
+     </div>
+   </div>
+-  <% elseif check_err ~= "" then %>
+-  <div class="update-banner error">
+-    <div class="update-icon">&#128268;</div>
+-    <div class="update-text">
+-      <strong data-i18n="check_failed">版本检测中...</strong>
+-      <div class="detail">v<%=cur_ver%></div>
+-    </div>
+-  </div>
+-  <% end %>
+ 
+   <!-- Local Upload Install -->
+   <div class="upload-install-area">
+     <div class="upload-label" data-i18n="upload_install">本地上传安装</div>
+-    <form method="post" action="<%=action_url%>" enctype="multipart/form-data" id="uploadForm">
+-      <input type="hidden" name="token" value="<%=csrf_token%>">
+-      <input type="hidden" name="action" value="upload_install">
+-      <label class="upload-file-label" id="uploadLabel">
+-        <span class="upload-file-name" id="uploadFileName" data-i18n="select_file">选择文件 (tar.gz / zip)</span>
+-        <input type="file" name="picoclaw_file" accept=".tar.gz,.tgz,.zip" id="uploadFileInput" onchange="updateUploadName(this)">
+-      </label>
+-      <button type="submit" class="pc-btn blue" onclick="return confirmUpload()" data-i18n="upload_btn">上传安装</button>
+-    </form>
++    <div style="font-size:12px;color:#888">网页上传安装已禁用（固件内建，请通过 sysupgrade 更新）。</div>
+   </div>
+ 
+   <div class="ver-row"><span class="label" data-i18n="current_version">当前版本</span><span class="value">v<%=cur_ver%></span></div>
+@@ -337,7 +302,7 @@
+       <summary style="cursor:pointer;font-size:12px;color:#666;padding:4px 0;font-weight:600" data-i18n="model_guide_example_title">&#x25B6; model_list 配置示例</summary>
+       <div id="model-example-code" style="background:#263238;color:#aed581;padding:10px 12px;border-radius:6px;font-size:11.5px;line-height:1.7;overflow-x:auto;margin-top:6px;white-space:pre-wrap;word-break:break-word"></div>
+       <div style="margin-top:6px;font-size:11.5px;color:#666;background:#fff8e1;padding:8px 10px;border-radius:4px;border-left:3px solid #ffc107" data-i18n="model_guide_security_tip">
+-        &#9888; <b>密钥：</b>0.3.1 已经没有 <code>picoclaw config security</code> 这个子命令。用 <code>picoclaw model add -k</code> 会自动写进 <code>/root/.picoclaw/.security.yml</code>，也可以直接编辑该文件；写在 config.json 的 api_keys 仍能识别，但属于明文存放。
++        &#9888; <b>密钥：</b>0.3.1 已经没有 <code>picoclaw config security</code> 这个子命令。用 <code>picoclaw model add -k</code> 会自动写进 <code>/data/agents/picoclaw/config/.security.yml</code>，也可以直接编辑该文件；写在 config.json 的 api_keys 仍能识别，但属于明文存放。
+       </div>
+     </details>
+   </div>
+@@ -860,56 +825,9 @@
+     <div class="mg-head">
+       <div>
+         <h3 style="margin:0;font-size:16px" data-i18n="skills_title">技能</h3>
+-        <div class="mg-hint" data-i18n="skills_hint">工作区技能直接决定 PicoClaw 能做什么。安装需要访问 GitHub 或 clawhub，网络受限时可能失败</div>
+-      </div>
+-      <div style="display:flex;gap:6px;flex-wrap:wrap">
+-        <button type="button" class="pc-btn blue" onclick="toggleBox('skills-install-form')" data-i18n="skills_install">从注册表安装</button>
+-        <button type="button" class="pc-btn blue" onclick="toggleSkillImport()" data-i18n="hw_import_skill">导入技能</button>
+-        <form method="post" action="<%=action_url%>" style="display:inline">
+-          <input type="hidden" name="token" value="<%=csrf_token%>">
+-          <input type="hidden" name="action" value="install_preset_skills">
+-          <button type="submit" class="pc-btn purple" onclick="return confirm(I('confirm_preset_skills'))" data-i18n="hw_install_presets">预设技能</button>
+-        </form>
+-      </div>
+-    </div>
+-
+-    <div id="skills-install-form" class="mg-form" style="display:none">
+-      <form method="post" action="<%=action_url%>">
+-        <input type="hidden" name="token" value="<%=csrf_token%>">
+-        <input type="hidden" name="action" value="skill_install">
+-        <div class="mg-form-grid">
+-          <label class="mg-field wide"><span data-i18n="skills_spec">技能来源</span>
+-            <input class="mg-input mg-mono" type="text" name="skill_spec" required placeholder="sipeed/picoclaw-skills/weather  或  weather">
+-            <small data-i18n="skills_spec_note">填 作者/仓库/技能 时走 GitHub，填单个名字时配合下面的注册表</small>
+-          </label>
+-          <label class="mg-field"><span data-i18n="skills_registry">注册表 <small>可选</small></span>
+-            <select class="mg-select" name="skill_registry">
+-              <option value="" data-i18n="skills_registry_none">不使用</option>
+-              <option value="clawhub">clawhub</option>
+-              <option value="github">github</option>
+-            </select>
+-          </label>
+-        </div>
+-        <div class="pc-actions">
+-          <button type="submit" class="pc-btn green" data-i18n="skills_do_install">开始安装</button>
+-          <button type="button" class="pc-btn gray" onclick="toggleBox('skills-install-form')" data-i18n="btn_cancel">取消</button>
+-        </div>
+-      </form>
+-    </div>
+-
+-    <div id="skill-import-form" style="display:none" class="mg-form">
+-      <div class="mg-form-grid">
+-        <label class="mg-field wide"><span data-i18n="hw_skill_name">技能名称</span>
+-          <input type="text" id="import-skill-name" class="mg-input" placeholder="my-skill">
+-        </label>
+-        <label class="mg-field wide"><span data-i18n="hw_skill_content">技能内容 (SKILL.md)</span>
+-          <textarea id="import-skill-content" class="mg-area" style="min-height:140px" placeholder="---&#10;name: my-skill&#10;description: 技能描述&#10;---&#10;技能说明内容..."></textarea>
+-        </label>
+-      </div>
+-      <div class="pc-actions">
+-        <button type="button" class="pc-btn green" onclick="doImportSkill()" data-i18n="hw_do_import">确认导入</button>
+-        <button type="button" class="pc-btn gray" onclick="toggleSkillImport()" data-i18n="btn_cancel">取消</button>
++        <div class="mg-hint" data-i18n="skills_hint">工作区技能直接决定 PicoClaw 能做什么。网页在线安装与导入已禁用；此处仅展示工作区中已审阅的技能</div>
+       </div>
++      <div style="font-size:12px;color:#888">已禁用网页安装/导入外部及预设技能，请通过管理员审阅目录或固件更新管理</div>
+     </div>
+ 
+     <div class="mg-sub" style="margin:2px 0 8px;font-size:12px"><span data-i18n="skills_installed_group">已安装</span> (<%=skills_installed%>)</div>
+@@ -950,12 +868,7 @@
+           <span class="badge badge-off" style="margin-left:auto" data-i18n="skills_builtin">内置</span>
+         </div>
+         <div class="mg-skill-desc"><%=sk.description%></div>
+-        <form method="post" action="<%=action_url%>" style="display:flex;justify-content:flex-end">
+-          <input type="hidden" name="token" value="<%=csrf_token%>">
+-          <input type="hidden" name="action" value="install_preset_one">
+-          <input type="hidden" name="skill_name" value="<%=sk.dir%>">
+-          <button type="submit" class="mg-btn ok" data-i18n="skills_install_one">安装</button>
+-        </form>
++        <span class="badge badge-off">网页安装已禁用</span>
+       </div>
+       <% end %><% end %>
+     </div>
+@@ -1125,7 +1038,7 @@
+   mcp_deferred_note:"工具先隐藏，需要时再激活", mcp_deferred_badge:"延迟加载",
+   mcp_col_name:"名称", mcp_col_type:"类型", mcp_col_target:"命令 / URL", mcp_col_state:"状态",
+   mcp_empty:"还没有配置 MCP 服务器",
+-  skills_title:"技能", skills_hint:"工作区技能决定 PicoClaw 能做什么。安装需要访问 GitHub 或 clawhub，网络受限时可能失败",
++  skills_title:"技能", skills_hint:"工作区技能决定 PicoClaw 能做什么。网页在线安装与导入已禁用；此处仅展示工作区中已审阅的技能",
+   skills_install:"从注册表安装", skills_do_install:"开始安装", skills_spec:"技能来源",
+   skills_spec_note:"填 作者/仓库/技能 走 GitHub，填单个名字时配合下面的注册表",
+   skills_registry:"注册表", skills_registry_none:"不使用", skills_builtin:"内置",
+@@ -1212,7 +1125,7 @@
+   mg_tag_free:"OpenRouter 免费档仍可用",
+   model_guide_table_title:"已知支持的模型及参数",
+   model_guide_example_title:"model_list 配置示例",
+-  model_guide_security_tip:"⚠️ 密钥：0.3.1 已经没有 picoclaw config security 这个子命令。用 picoclaw model add -k 会自动写进 /root/.picoclaw/.security.yml，也可以直接编辑该文件；写在 config.json 的 api_keys 仍能识别，但属于明文存放。",
++  model_guide_security_tip:"⚠️ 密钥：0.3.1 已经没有 picoclaw config security 这个子命令。用 picoclaw model add -k 会自动写进 /data/agents/picoclaw/config/.security.yml，也可以直接编辑该文件；写在 config.json 的 api_keys 仍能识别，但属于明文存放。",
+   model_guide_example_code:"", // use default
+   mg_th_name:"model_name", mg_th_provider:"provider 值", mg_th_context:"上下文窗口", mg_th_tokens:"建议 max_tokens", mg_th_note:"备注",
+   mg_tokens_where_note:"建议 max_tokens 写进 agents.defaults.max_tokens，不能写进 model_list 条目。上下文窗口是模型能力，仅供挑选参考。",
+@@ -1339,7 +1252,7 @@
+   mg_tag_free:"OpenRouter free tier still works",
+   model_guide_table_title:"Known supported models & parameters",
+   model_guide_example_title:"model_list configuration example",
+-  model_guide_security_tip:"⚠️ Keys: 0.3.1 no longer has a picoclaw config security subcommand. picoclaw model add -k writes the key into /root/.picoclaw/.security.yml automatically, or edit that file directly; api_keys inside config.json still works but is plaintext.",
++  model_guide_security_tip:"⚠️ Keys: 0.3.1 no longer has a picoclaw config security subcommand. picoclaw model add -k writes the key into /data/agents/picoclaw/config/.security.yml automatically, or edit that file directly; api_keys inside config.json still works but is plaintext.",
+   model_guide_example_code:"",
+   mg_th_name:"model_name", mg_th_provider:"provider value", mg_th_context:"Context Window", mg_th_tokens:"Suggested max_tokens", mg_th_note:"Notes",
+   mg_note_longchat:"Best for long conversations", mg_note_default:"current default", mg_note_autoroute:"Auto-select best", mg_note_free:"Free",
+@@ -1433,7 +1346,7 @@
+   mg_tag_free:"複数の無料モデル利用可能 (OR)",
+   model_guide_table_title:"既知の対応モデルとパラメータ",
+   model_guide_example_title:"model_list 設定例",
+-  model_guide_security_tip:"⚠️ キー：0.3.1 には picoclaw config security サブコマンドはありません。picoclaw model add -k が自動で /root/.picoclaw/.security.yml に書き込みます（直接編集も可）。config.json の api_keys も認識されますが平文です。",
++  model_guide_security_tip:"⚠️ キー：0.3.1 には picoclaw config security サブコマンドはありません。picoclaw model add -k が自動で /data/agents/picoclaw/config/.security.yml に書き込みます（直接編集も可）。config.json の api_keys も認識されますが平文です。",
+   model_guide_example_code:"",
+   mg_th_name:"model_name", mg_th_provider:"プロバイダ / プロトコル", mg_th_context:"コンテキストウィンドウ", mg_th_tokens:"推奨トークン", mg_th_note:"備考",
+   mg_note_longchat:"長い会話に最適", mg_note_default:"デフォルト", mg_note_autoroute:"自動選択", mg_note_free:"無料",
+@@ -1525,7 +1438,7 @@
+   mg_tag_free:"Múltiplos modelos grátis disponíveis (OR)",
+   model_guide_table_title:"Modelos conhecidos e parâmetros",
+   model_guide_example_title:"Exemplo de configuração model_list",
+-  model_guide_security_tip:"⚠️ Chaves: 0.3.1 não tem mais o subcomando picoclaw config security. picoclaw model add -k grava a chave em /root/.picoclaw/.security.yml automaticamente (ou edite o arquivo). api_keys dentro do config.json ainda funciona, mas em texto plano.",
++  model_guide_security_tip:"⚠️ Chaves: 0.3.1 não tem mais o subcomando picoclaw config security. picoclaw model add -k grava a chave em /data/agents/picoclaw/config/.security.yml automaticamente (ou edite o arquivo). api_keys dentro do config.json ainda funciona, mas em texto plano.",
+   model_guide_example_code:"",
+   mg_th_name:"model_name", mg_th_provider:"Provedor / Protocolo", mg_th_context:"Janela de Contexto", mg_th_tokens:"Tokens Recomendados", mg_th_note:"Notas",
+   mg_note_longchat:"Ideal para conversas longas", mg_note_default:"padrão", mg_note_autoroute:"Seleção automática", mg_note_free:"Grátis",
+@@ -1615,7 +1528,7 @@
+   mg_tag_free:"Mehrere kostenlose Modelle verfügbar (OR)",
+   model_guide_table_title:"Bekannte unterstützte Modelle & Parameter",
+   model_guide_example_title:"model_list Konfigurationsbeispiel",
+-  model_guide_security_tip:"⚠️ Schlüssel: 0.3.1 hat kein picoclaw config security mehr. picoclaw model add -k schreibt den Schlüssel automatisch in /root/.picoclaw/.security.yml (oder die Datei direkt bearbeiten). api_keys in config.json funktioniert noch, ist aber Klartext.",
++  model_guide_security_tip:"⚠️ Schlüssel: 0.3.1 hat kein picoclaw config security mehr. picoclaw model add -k schreibt den Schlüssel automatisch in /data/agents/picoclaw/config/.security.yml (oder die Datei direkt bearbeiten). api_keys in config.json funktioniert noch, ist aber Klartext.",
+   model_guide_example_code:"",
+   mg_th_name:"model_name", mg_th_provider:"Anbieter / Protokoll", mg_th_context:"Kontextfenster", mg_th_tokens:"Empfohlene Tokens", mg_th_note:"Hinweis",
+   mg_note_longchat:"Bestens für lange Gespräche", mg_note_default:"Standard", mg_note_autoroute:"Automatische Auswahl", mg_note_free:"Kostenlos",
+@@ -1847,6 +1760,7 @@
+ // ========== Chat functions ==========
+ var chatSendUrl = '<%=chat_send_url%>';
+ var chatPollUrl = '<%=chat_poll_url%>';
++var csrfToken = '<%=csrf_token%>';
+ var chatHistory = [];
+ var chatPollTimer = null;
+ var chatCurrentTask = null;
+@@ -1909,6 +1823,7 @@
+   document.getElementById('chatTyping').classList.add('show');
+ 
+   var formData = new FormData();
++  formData.append('token', csrfToken);
+   formData.append('message', msg);
+   fetch(chatSendUrl, {method:'POST', body:formData, credentials:'same-origin'})
+     .then(function(r){return r.json()})
+@@ -1940,6 +1855,7 @@
+ function pollChat() {
+   if (!chatCurrentTask) return;
+   var params = new URLSearchParams();
++  params.append('token', csrfToken);
+   params.append('task_id', chatCurrentTask);
+   fetch(chatPollUrl, {method:'POST', body:params, credentials:'same-origin'})
+     .then(function(r){return r.json()})
+@@ -2259,18 +2175,7 @@
+ }
+ 
+ function doImportSkill() {
+-  var name = document.getElementById('import-skill-name').value.trim();
+-  var content = document.getElementById('import-skill-content').value.trim();
+-  if (!name || !content) { alert('Please fill in skill name and content'); return; }
+-  var form = document.createElement('form');
+-  form.method = 'post';
+-  form.action = '<%=action_url%>';
+-  form.innerHTML = '<input type="hidden" name="token" value="<%=csrf_token%>">'
+-    + '<input type="hidden" name="action" value="import_skill">'
+-    + '<input type="hidden" name="skill_name" value="' + name + '">'
+-    + '<input type="hidden" name="skill_content" value="' + content.replace(/"/g, '&quot;') + '">';
+-  document.body.appendChild(form);
+-  form.submit();
++  alert('已禁用网页导入技能，请通过管理员审阅目录或固件更新管理');
+ }
+ 
+ // ========== 模型元数据：推荐 max_tokens & 上下文窗口 ==========
+@@ -2501,7 +2406,7 @@
+         + '  }\n'
+         + ']\n'
+         + '\n'
+-        + '<span style="'+c3+'">// 密钥不在 config.json：~/.picoclaw/.security.yml</span>\n'
++        + '<span style="'+c3+'">// 密钥不在 config.json：/data/agents/picoclaw/config/.security.yml</span>\n'
+         + '<span style="'+c3+'">// model_list:</span>\n'
+         + '<span style="'+c3+'">//   glm-4.5-air:0:</span>\n'
+         + '<span style="'+c3+'">//     api_keys:</span>\n'

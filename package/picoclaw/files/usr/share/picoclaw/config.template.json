@@ -1,0 +1,39 @@
+{
+  "version": 3,
+  "agents": {
+    "defaults": {
+      "workspace": "/data/agents/picoclaw/workspace",
+      "restrict_to_workspace": true,
+      "allow_read_outside_workspace": false,
+      "provider": "",
+      "model_name": "",
+      "max_tokens": 32768,
+      "max_tool_iterations": 50,
+      "summarize_message_threshold": 20,
+      "summarize_token_percent": 75,
+      "steering_mode": "one-at-a-time",
+      "max_llm_retries": 2,
+      "llm_retry_backoff_secs": 2
+    }
+  },
+  "session": {
+    "dimensions": ["chat"]
+  },
+  "model_list": [],
+  "gateway": {
+    "host": "127.0.0.1",
+    "port": 18790
+  },
+  "tools": {
+    "filter_sensitive_data": true,
+    "web": { "enabled": false },
+    "cron": { "enabled": false, "allow_command": false },
+    "exec": { "enabled": false },
+    "skills": { "enabled": false },
+    "install_skill": { "enabled": false },
+    "web_fetch": { "enabled": false },
+    "spawn": { "enabled": false },
+    "subagent": { "enabled": false }
+  },
+  "channel_list": {}
+}
