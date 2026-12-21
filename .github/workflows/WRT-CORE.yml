@@ -937,6 +937,8 @@ jobs:
           cp -f ./files/etc/init.d/fast-agent-mcp ./wrt/files/etc/init.d/fast-agent-mcp
           cp -f ./files/etc/hotplug.d/iface/99-fast-agent-mcp ./wrt/files/etc/hotplug.d/iface/99-fast-agent-mcp
           cp -f ./files/etc/uci-defaults/99-enable-fast-agent-mcp ./wrt/files/etc/uci-defaults/99-enable-fast-agent-mcp
+          cp -f ./files/etc/init.d/magpie-cron-restore ./wrt/files/etc/init.d/magpie-cron-restore
+          cp -f ./files/etc/uci-defaults/99-enable-magpie-cron-restore ./wrt/files/etc/uci-defaults/99-enable-magpie-cron-restore
           # First-boot defaults can be interrupted after GPT creation but
           # before mkfs. Install the same reviewed workers under stable names
           # so an enabled init service can resume only that pending marker.
@@ -1023,8 +1025,23 @@ jobs:
             ./wrt/files/usr/sbin/fast-agent-mcp-ensure \
             ./wrt/files/etc/init.d/fast-agent-mcp \
             ./wrt/files/etc/hotplug.d/iface/99-fast-agent-mcp \
-            ./wrt/files/etc/uci-defaults/99-enable-fast-agent-mcp
+            ./wrt/files/etc/uci-defaults/99-enable-fast-agent-mcp \
+            ./wrt/files/etc/init.d/magpie-cron-restore \
+            ./wrt/files/etc/uci-defaults/99-enable-magpie-cron-restore
           ln -sf ../init.d/upgrade-tmp-capacity ./wrt/files/etc/rc.d/S08upgrade-tmp-capacity
+          ln -sf ../init.d/magpie-cron-restore ./wrt/files/etc/rc.d/S91magpie-cron-restore
+          grep -q '^START=91$' ./wrt/files/etc/init.d/magpie-cron-restore || {
+            echo "ERROR: magpie-cron-restore must use START=91" >&2
+            exit 1
+          }
+          test -x ./wrt/files/etc/init.d/magpie-cron-restore || {
+            echo "ERROR: magpie-cron-restore init script is missing" >&2
+            exit 1
+          }
+          test -L ./wrt/files/etc/rc.d/S91magpie-cron-restore || {
+            echo "ERROR: magpie-cron-restore boot link is missing" >&2
+            exit 1
+          }
           grep -q '^START=99$' ./wrt/files/etc/init.d/nikki-dns-failopen || {
             echo "ERROR: nikki-dns-failopen must use START=99" >&2
             exit 1
