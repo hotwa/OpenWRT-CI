@@ -25,6 +25,8 @@ with tempfile.TemporaryDirectory() as tmp:
     run(WRT_COMMIT='a4638cd4389183f1a1fcad0441f491ca11c97757')
     assert not destination.exists(), 'old source was modified'
     run(); assert destination.read_bytes() == patch.read_bytes()
+    run(WRT_COMMIT='4b2c5b887a231a0ab2f3f26970343cab1b0c2c30')
+    assert destination.read_bytes() == patch.read_bytes(), 'owrt source pin not supported'
     run(); assert destination.read_bytes() == patch.read_bytes(), 'not idempotent'
     destination.write_text('unreviewed upstream patch\n')
     run(expected=1)

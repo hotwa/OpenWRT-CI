@@ -2,10 +2,13 @@
 # Restore one reviewed upstream workaround for the NSS candidate's PCI radio.
 set -euo pipefail
 
-if [ "${WRT_REQUIRED_DEVICE:-}" != jdcloud_re-cs-02 ] ||
-   [ "${WRT_COMMIT:-}" != 0fb9b10cb9df51fb076470e1dd93d1c30dd89d83 ]; then
+if [ "${WRT_REQUIRED_DEVICE:-}" != jdcloud_re-cs-02 ]; then
     exit 0
 fi
+case "${WRT_COMMIT:-}" in
+    0fb9b10cb9df51fb076470e1dd93d1c30dd89d83|4b2c5b887a231a0ab2f3f26970343cab1b0c2c30) ;;
+    *) exit 0 ;;
+esac
 
 root=${GITHUB_WORKSPACE:?}/${WRT_DIR:?}
 recipe="$root/package/kernel/mac80211/Makefile"
