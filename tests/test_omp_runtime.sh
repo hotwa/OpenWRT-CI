@@ -11,7 +11,9 @@ grep -q "option version 'v19.8.6'" "$PKG/files/etc/config/omp-runtime"
 grep -q "option sha256 '5cdf7ada1f740daa840b324d1bc2d4b81719ce5d02df8fbacbd612af64620c25'" "$PKG/files/etc/config/omp-runtime"
 grep -q 'local-no-key' "$PKG/files/etc/omp/models.yml"
 ! grep -Eq '^export PI_CODING_AGENT_DIR' "$PKG/files/etc/profile.d/27-omp.sh" "$PKG/files/usr/bin/omp"
-grep -q '/data/omp' "$PKG/files/lib/upgrade/keep.d/omp-runtime"
+grep -qx '/etc/config/omp-runtime' "$PKG/files/lib/upgrade/keep.d/omp-runtime"
+grep -qx '/etc/omp/models.yml' "$PKG/files/lib/upgrade/keep.d/omp-runtime"
+! grep -q '^/data/' "$PKG/files/lib/upgrade/keep.d/omp-runtime" || fail 'separate eMMC /data/omp must not enter sysupgrade archives'
 grep -q -- '-C -' "$PKG/files/usr/sbin/omp-runtime"
 grep -q 'reclaiming stale omp-runtime lock' "$PKG/files/usr/sbin/omp-runtime"
 
