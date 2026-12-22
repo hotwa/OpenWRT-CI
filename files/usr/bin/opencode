@@ -1,18 +1,46 @@
 #!/bin/sh
-# opencode wrapper - ensures the runtime is installed, then execs the real binary.
-#
-# This is the user-facing entry point.  On first invocation it triggers a
-# foreground install (the user is waiting), then execs the real binary with
-# data-backed XDG directories and LSP downloads disabled.
+# opencode wrapper - enforces mounted /data, applies per-app XDG/HOME dirs
+# (unified /data/agents/acp-mcpd/homes/opencode when enabled, legacy
+# /data/opencode otherwise) without relying on global /etc/profile.d XDG_*.
 
-REAL_BIN="/data/opt/opencode/current/bin/opencode"
-RUNTIME_MGR="/usr/sbin/opencode-runtime"
+DATA_ROOT="${OPENCODE_DATA_ROOT:-/data}"
+PROC_MOUNTS="${OPENCODE_PROC_MOUNTS:-/proc/mounts}"
+ENV_COMMON="${AGENT_ENV_COMMON:-/usr/libexec/agent-env-common.sh}"
+REAL_BIN="${OPENCODE_REAL_BIN:-$DATA_ROOT/opt/opencode/current/bin/opencode}"
+RELEASE_FILE="${OPENCODE_RELEASE_FILE:-/etc/opencode/release-url}"
+RUNTIME_MGR="${OPENCODE_RUNTIME_MGR:-/usr/sbin/opencode-runtime}"
+
+if [ -r "$ENV_COMMON" ]; then
+	# shellcheck source=/dev/null
+	. "$ENV_COMMON"
+fi
 
 # opencode is intentionally not provisioned on low-memory devices (re-ss-01,
 # 896MB RAM): firmware built for that board ships without release metadata.
-if [ ! -f /etc/opencode/release-url ]; then
+if [ ! -f "$RELEASE_FILE" ]; then
 	echo "opencode: not enabled on this device (low-memory board build)" >&2
 	exit 1
+fi
+
+if command -v agent_data_mounted >/dev/null 2>&1; then
+	if ! agent_data_mounted "$DATA_ROOT" "$PROC_MOUNTS"; then
+		echo "opencode: $DATA_ROOT is not a mounted ext4/f2fs block device; refusing overlay fallback" >&2
+		exit 1
+	fi
+fi
+
+_ro_info=0
+if [ "$#" -eq 1 ]; then
+	case "$1" in
+		--version|-v|--help|-h) _ro_info=1 ;;
+	esac
+fi
+
+if [ "$_ro_info" -eq 0 ] && command -v agent_data_rw_mounted >/dev/null 2>&1; then
+	if ! agent_data_rw_mounted "$DATA_ROOT" "$PROC_MOUNTS"; then
+		echo "opencode: $DATA_ROOT is not writable; refusing overlay fallback" >&2
+		exit 1
+	fi
 fi
 
 # Ensure runtime is installed (foreground; user is waiting).
@@ -34,25 +62,76 @@ fi
 	exit 1
 }
 
-# Default environment: disable LSP auto-download (saves memory/bandwidth on
-# routers) and point XDG dirs at /data so config/cache survives upgrades.
+# Recursion guard.
+_self="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
+_target="$(readlink -f "$REAL_BIN" 2>/dev/null || printf '%s' "$REAL_BIN")"
+if [ "$_self" = "$_target" ]; then
+	echo "opencode: FATAL - refusing recursive exec of $REAL_BIN" >&2
+	exit 1
+fi
+
 export OPENCODE_DISABLE_LSP_DOWNLOAD="${OPENCODE_DISABLE_LSP_DOWNLOAD:-1}"
 
-if [ -d /data ] && [ -w /data ]; then
-	export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/data/opencode/config}"
-	export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/data/opencode/cache}"
-	export XDG_DATA_HOME="${XDG_DATA_HOME:-/data/opencode/data}"
-	export XDG_STATE_HOME="${XDG_STATE_HOME:-/data/opencode/state}"
+if command -v agent_load_hindsight_env >/dev/null 2>&1; then
+	agent_load_hindsight_env "$DATA_ROOT"
+fi
+
+# Resolve per-agent HOME/XDG directories:
+#  - explicit caller-provided app paths (e.g. acp-mcpd) win
+#  - generic system defaults from 99-data-runtime.sh ($DATA_ROOT/{config,cache,data})
+#    are mapped to OpenCode's own directory so global XDG stays unpolluted
+if command -v agent_unified_homes_enabled >/dev/null 2>&1 && 	agent_unified_homes_enabled "$DATA_ROOT" "${OPENCODE_UNIFIED_HOME:-}"; then
+	_oc_home="$DATA_ROOT/agents/acp-mcpd/homes/opencode"
+	if [ -z "${HOME:-}" ] || [ "${HOME:-}" = "/root" ]; then
+		export HOME="$_oc_home"
+	fi
+	if [ -z "${XDG_CONFIG_HOME:-}" ] || [ "$XDG_CONFIG_HOME" = "$DATA_ROOT/config" ]; then
+		export XDG_CONFIG_HOME="$_oc_home/config"
+	fi
+	if [ -z "${XDG_CACHE_HOME:-}" ] || [ "$XDG_CACHE_HOME" = "$DATA_ROOT/cache" ]; then
+		export XDG_CACHE_HOME="$_oc_home/cache"
+	fi
+	if [ -z "${XDG_DATA_HOME:-}" ] || [ "$XDG_DATA_HOME" = "$DATA_ROOT/data" ]; then
+		export XDG_DATA_HOME="$_oc_home/data"
+	fi
+	if [ -z "${XDG_STATE_HOME:-}" ] || [ "$XDG_STATE_HOME" = "$DATA_ROOT/state" ]; then
+		export XDG_STATE_HOME="$_oc_home/state"
+	fi
+	if [ -z "${OPENCODE_CONFIG:-}" ] && [ -f "$_oc_home/config/opencode/opencode.json" ]; then
+		export OPENCODE_CONFIG="$_oc_home/config/opencode/opencode.json"
+	fi
+	if [ -z "${OPENCODE_TEST_MANAGED_CONFIG_DIR:-}" ]; then
+		export OPENCODE_TEST_MANAGED_CONFIG_DIR="$_oc_home/managed"
+	fi
+else
+	if [ -z "${XDG_CONFIG_HOME:-}" ] || [ "$XDG_CONFIG_HOME" = "$DATA_ROOT/config" ]; then
+		export XDG_CONFIG_HOME="$DATA_ROOT/opencode/config"
+	fi
+	if [ -z "${XDG_CACHE_HOME:-}" ] || [ "$XDG_CACHE_HOME" = "$DATA_ROOT/cache" ]; then
+		export XDG_CACHE_HOME="$DATA_ROOT/opencode/cache"
+	fi
+	if [ -z "${XDG_DATA_HOME:-}" ] || [ "$XDG_DATA_HOME" = "$DATA_ROOT/data" ]; then
+		export XDG_DATA_HOME="$DATA_ROOT/opencode/data"
+	fi
+	if [ -z "${XDG_STATE_HOME:-}" ] || [ "$XDG_STATE_HOME" = "$DATA_ROOT/state" ]; then
+		export XDG_STATE_HOME="$DATA_ROOT/opencode/state"
+	fi
+fi
+
+if [ "$_ro_info" -eq 0 ]; then
 	mkdir -p "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" 2>/dev/null || true
 fi
 
 # Inject CommandCode API key from auth.json at runtime (never baked into firmware).
-# opencode.json references it via {env:COMMANDCODE_API_KEY}.  Read from /data
-# first (persistent, synced by 99-auto-mount-data), fall back to /etc default.
-if [ -z "${COMMANDCODE_API_KEY:-}" ]; then
+# Skipped for isolated acp-mcpd workers unless credential_mode=shared is enabled.
+_allow_cc_auth=1
+if [ "${ACP_MCPD_WORKER:-}" = "1" ] && [ "${ACP_MCPD_CREDENTIAL_MODE:-isolated}" != "shared" ]; then
+	_allow_cc_auth=0
+fi
+if [ "$_allow_cc_auth" -eq 1 ] && [ -z "${COMMANDCODE_API_KEY:-}" ]; then
 	_CC_AUTH=""
-	if [ -r /data/commandcode/auth.json ]; then
-		_CC_AUTH="/data/commandcode/auth.json"
+	if [ -r "$DATA_ROOT/commandcode/auth.json" ]; then
+		_CC_AUTH="$DATA_ROOT/commandcode/auth.json"
 	elif [ -r /etc/commandcode/auth.json ]; then
 		_CC_AUTH="/etc/commandcode/auth.json"
 	fi
@@ -66,11 +145,7 @@ if [ -z "${COMMANDCODE_API_KEY:-}" ]; then
 	unset _CC_AUTH
 fi
 
-# Clean up stale opencode lock files left behind by killed processes
-# (SSH disconnect, timeout, OOM kill).  Each .lock is a JSON file with a
-# "pid" field; when that pid is no longer alive the lock is orphaned and
-# every new `opencode run` blocks until its internal lock timeout, which
-# exceeds multica's 6s per-task budget and causes exit 1.
+# Clean up stale opencode lock files left behind by killed processes.
 cleanup_stale_locks() {
 	[ -n "${XDG_STATE_HOME:-}" ] || return 0
 	local lock_dir="$XDG_STATE_HOME/opencode/locks"
@@ -86,14 +161,13 @@ cleanup_stale_locks() {
 			cleaned=1
 		fi
 	done
-	# If any stale lock was removed, the owning process is gone and its
-	# SQLite WAL/SHM sidecars are also orphaned.  Remove them so the next
-	# instance starts clean; SQLite recreates them on first write.
 	if [ "$cleaned" -eq 1 ] && [ -n "${XDG_DATA_HOME:-}" ]; then
 		rm -f "$XDG_DATA_HOME/opencode/opencode.db-wal" \
 		      "$XDG_DATA_HOME/opencode/opencode.db-shm" 2>/dev/null || true
 	fi
 }
-cleanup_stale_locks
+if [ "$_ro_info" -eq 0 ]; then
+	cleanup_stale_locks
+fi
 
 exec "$REAL_BIN" "$@"

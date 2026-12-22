@@ -7,7 +7,7 @@ PKG="$ROOT_DIR/package/acp-mcpd"
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 # 1) Packaging and per-device boundaries (never pollute Config/GENERAL.txt)
-grep -qx 'PKG_VERSION:=0.1.0' "$PKG/Makefile"
+grep -qx 'PKG_VERSION:=0.1.1' "$PKG/Makefile"
 grep -q 'golang-package.mk' "$PKG/Makefile"
 grep -q 'acp-mcpd-prepare' "$PKG/Makefile"
 grep -q 'acp-mcpd-ctl' "$PKG/Makefile"
@@ -18,6 +18,9 @@ grep -q 'GoPackage/Package/Install/Bin' "$PKG/Makefile"
 grep -qx 'CONFIG_PACKAGE_acp-mcpd=y' "$ROOT_DIR/Config/IPQ60XX-RE-CS-02.txt"
 grep -qx '# CONFIG_PACKAGE_acp-mcpd is not set' "$ROOT_DIR/Config/IPQ60XX-RE-SS-01.txt"
 grep -qx '# CONFIG_PACKAGE_acp-mcpd is not set' "$ROOT_DIR/Config/IPQ60XX-RE-CS-07-NOWIFI.txt"
+
+grep -qx "/etc/config/acp-mcpd" "$PKG/files/lib/upgrade/keep.d/acp-mcpd"
+! grep -q "^/data/" "$PKG/files/lib/upgrade/keep.d/acp-mcpd" || fail "separate eMMC agent state must not enter sysupgrade archives"
 
 # 2) Shell syntax checks
 for f in \
@@ -85,11 +88,22 @@ jq -e --arg home "$TMP/data/agents/acp-mcpd" '
   .agents.opencode.args == ["acp", "--pure"] and
   .agents.opencode.env.OPENCODE_CONFIG == ($home + "/homes/opencode/config/opencode/opencode.json") and
   .agents.opencode.env.OPENCODE_TEST_MANAGED_CONFIG_DIR == ($home + "/homes/opencode/managed") and
+  .security.credential_mode == "isolated" and
   .agents.omp.enabled == true and
+  .agents.omp.env.OMP_HOME == ($home + "/homes/omp/.omp") and
   .agents["command-code"].enabled == false
 ' "$CFG" >/dev/null
 OC_CONF="$TMP/data/agents/acp-mcpd/homes/opencode/config/opencode/opencode.json"
 OMP_MODELS="$TMP/data/agents/acp-mcpd/homes/omp/.omp/agent/models.yml"
+CC_PROV="$TMP/data/agents/acp-mcpd/homes/command-code/.commandcode/providers.json"
+CC_CONF="$TMP/data/agents/acp-mcpd/homes/command-code/.commandcode/config.json"
+CC_AUTH="$TMP/data/agents/acp-mcpd/homes/command-code/.commandcode/auth.json"
+[ "$(stat -c '%a' "$CC_PROV")" = "600" ]
+[ "$(stat -c '%a' "$CC_CONF")" = "600" ]
+[ "$(stat -c '%a' "$CC_AUTH")" = "600" ]
+jq -e '.provider.magpie.baseURL == "http://127.0.0.1:3425/v1" and .provider.magpie.apiKey == false' "$CC_PROV" >/dev/null
+jq -e '.provider == "magpie" and .model == "magpie/group/automodel"' "$CC_CONF" >/dev/null
+jq -e '.apiKey == "local-no-key"' "$CC_AUTH" >/dev/null
 [ "$(stat -c '%a' "$OC_CONF")" = "600" ]
 [ "$(stat -c '%a' "$OMP_MODELS")" = "600" ]
 jq -e '.model == "magpie/group/automodel" and .small_model == "magpie/group/automodel" and .provider.magpie.options.baseURL == "http://127.0.0.1:3425/v1" and .provider.magpie.options.apiKey == "local-no-key"' "$OC_CONF" >/dev/null
@@ -99,6 +113,7 @@ S_CFG="$(sha256sum "$CFG" | awk '{print $1}')"
 S_TOK="$(sha256sum "$TOK" | awk '{print $1}')"
 S_OC="$(sha256sum "$OC_CONF" | awk '{print $1}')"
 S_OMP="$(sha256sum "$OMP_MODELS" | awk '{print $1}')"
+S_CC="$(sha256sum "$CC_PROV" | awk '{print $1}')"
 ACP_MCPD_DATA_ROOT="$TMP/data" \
   ACP_MCPD_PROC_MOUNTS="$TMP/mounts.ok" \
   ACP_MCPD_MOUNT_WAIT=0 \
@@ -107,6 +122,7 @@ ACP_MCPD_DATA_ROOT="$TMP/data" \
 [ "$(sha256sum "$TOK" | awk '{print $1}')" = "$S_TOK" ] || fail 'prepare overwrote token'
 [ "$(sha256sum "$OC_CONF" | awk '{print $1}')" = "$S_OC" ] || fail 'prepare overwrote opencode.json'
 [ "$(sha256sum "$OMP_MODELS" | awk '{print $1}')" = "$S_OMP" ] || fail 'prepare overwrote models.yml'
+[ "$(sha256sum "$CC_PROV" | awk '{print $1}')" = "$S_CC" ] || fail 'prepare overwrote command-code providers.json'
 
 # 7) Run Go tests when Go >= 1.26 is available in the environment
 if command -v go >/dev/null 2>&1; then

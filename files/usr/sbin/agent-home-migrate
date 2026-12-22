@@ -1,0 +1,126 @@
+#!/bin/sh
+# Backup-first, conflict-safe migration from legacy SSH agent dirs into the
+# unified /data/agents/acp-mcpd/homes/{omp,pi,opencode,command-code} layout.
+# Leaves /data/omp/{versions,current,natives} (OMP runtime) completely intact.
+set -eu
+
+DATA_ROOT="${AGENT_MIGRATE_DATA_ROOT:-/data}"
+PROC_MOUNTS="${AGENT_MIGRATE_PROC_MOUNTS:-/proc/mounts}"
+ENV_COMMON="${AGENT_ENV_COMMON:-/usr/libexec/agent-env-common.sh}"
+MODE="${1:---dry-run}"
+
+if [ -r "$ENV_COMMON" ]; then
+	# shellcheck source=/dev/null
+	. "$ENV_COMMON"
+else
+	echo "agent-home-migrate: missing $ENV_COMMON" >&2
+	exit 1
+fi
+
+UNIFIED_ROOT="$DATA_ROOT/agents/acp-mcpd/homes"
+MARKER="$DATA_ROOT/agents/.unified-homes"
+
+case "$MODE" in
+	--status)
+		if [ -f "$MARKER" ]; then
+			echo "unified-homes: ENABLED ($MARKER)"
+		else
+			echo "unified-homes: DISABLED (legacy per-app paths)"
+		fi
+		exit 0
+		;;
+	--dry-run|--apply) ;;
+	*)
+		echo "Usage: agent-home-migrate {--dry-run|--apply|--status}" >&2
+		exit 2
+		;;
+esac
+
+if ! agent_data_mounted "$DATA_ROOT" "$PROC_MOUNTS"; then
+	echo "agent-home-migrate: $DATA_ROOT is not a mounted ext4/f2fs block device" >&2
+	exit 1
+fi
+if [ "$MODE" = "--apply" ] && ! agent_data_rw_mounted "$DATA_ROOT" "$PROC_MOUNTS"; then
+	echo "agent-home-migrate: $DATA_ROOT is not writable" >&2
+	exit 1
+fi
+
+sha256_of() {
+	sha256sum "$1" | awk '{print $1}'
+}
+
+CONFLICTS=0
+TO_COPY=0
+PLAN_FILE="$(mktemp)"
+trap 'rm -f "$PLAN_FILE"' EXIT
+
+scan_pair() {
+	_src="$1"
+	_dst="$2"
+	[ -d "$_src" ] || return 0
+	find "$_src" -type f ! -name '*.lock' | sort | while IFS= read -r _f; do
+		_rel="${_f#$_src/}"
+		_df="$_dst/$_rel"
+		if [ -e "$_df" ]; then
+			if [ -L "$_df" ] || [ "$(sha256_of "$_f")" != "$(sha256_of "$_df")" ]; then
+				printf 'CONFLICT	%s	%s\n' "$_f" "$_df" >> "$PLAN_FILE"
+			fi
+		else
+			printf 'COPY	%s	%s\n' "$_f" "$_df" >> "$PLAN_FILE"
+		fi
+	done
+}
+
+# Only migrate config/state/sessions; NEVER touch /data/omp/{versions,current,natives}.
+scan_pair "$DATA_ROOT/omp/agent" "$UNIFIED_ROOT/omp/.omp/agent"
+scan_pair "$DATA_ROOT/opencode/config" "$UNIFIED_ROOT/opencode/config"
+scan_pair "$DATA_ROOT/opencode/data" "$UNIFIED_ROOT/opencode/data"
+scan_pair "$DATA_ROOT/opencode/cache" "$UNIFIED_ROOT/opencode/cache"
+scan_pair "$DATA_ROOT/opencode/state" "$UNIFIED_ROOT/opencode/state"
+scan_pair "$DATA_ROOT/pi/agent" "$UNIFIED_ROOT/pi/agent"
+scan_pair "$DATA_ROOT/commandcode" "$UNIFIED_ROOT/command-code/.commandcode"
+
+CONFLICTS="$(awk -F '\t' '$1=="CONFLICT"{c++} END{print c+0}' "$PLAN_FILE")"
+TO_COPY="$(awk -F '\t' '$1=="COPY"{c++} END{print c+0}' "$PLAN_FILE")"
+
+echo "agent-home-migrate ($MODE): to_copy=$TO_COPY conflicts=$CONFLICTS"
+if [ "$CONFLICTS" -gt 0 ]; then
+	awk -F '\t' '$1=="CONFLICT"{print "  CONFLICT: " $2 " != " $3}' "$PLAN_FILE" >&2
+	echo "agent-home-migrate: stopping without overwriting conflicting files" >&2
+	exit 1
+fi
+
+if [ "$MODE" = "--dry-run" ]; then
+	awk -F '\t' '$1=="COPY"{print "  WOULD COPY: " $2 " -> " $3}' "$PLAN_FILE"
+	exit 0
+fi
+
+if [ "$TO_COPY" -gt 0 ]; then
+	_ts="$(date +%Y%m%d%H%M%S 2>/dev/null || echo backup)"
+	_bak="$DATA_ROOT/backups/agent-home-migrate-$_ts"
+	umask 077
+	mkdir -p "$_bak"
+	chmod 0700 "$_bak"
+	for _pair in 		"omp-agent:$DATA_ROOT/omp/agent" 		"opencode:$DATA_ROOT/opencode" 		"pi-agent:$DATA_ROOT/pi/agent" 		"commandcode:$DATA_ROOT/commandcode" 		"acp-homes:$UNIFIED_ROOT"; do
+		_lbl="${_pair%%:*}"
+		_dir="${_pair#*:}"
+		if [ -d "$_dir" ]; then
+			cp -a "$_dir" "$_bak/$_lbl"
+		fi
+	done
+	echo "agent-home-migrate: backup saved at $_bak"
+
+	while IFS="$(printf '\t')" read -r _act _src _dst; do
+		[ "$_act" = "COPY" ] || continue
+		mkdir -p "${_dst%/*}"
+		cp -p "$_src" "$_dst"
+	done < "$PLAN_FILE"
+fi
+
+mkdir -p "$DATA_ROOT/agents" "$DATA_ROOT/agents/shared/hindsight"
+chmod 0700 "$DATA_ROOT/agents/shared/hindsight"
+if [ ! -f "$MARKER" ]; then
+	printf 'unified-homes=1\n' > "$MARKER"
+	chmod 0600 "$MARKER"
+fi
+echo "agent-home-migrate: completed (unified marker active at $MARKER)"

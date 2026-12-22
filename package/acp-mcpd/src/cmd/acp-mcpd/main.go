@@ -59,8 +59,8 @@ func main() {
 		mgr.Shutdown(8 * time.Second)
 	}()
 
-	aud.Log(audit.Event{Event: "server_start", Outcome: "ok", Meta: map[string]any{"listen": cfg.Server.Listen, "cgroup_enabled": cfg.Cgroup.Enabled}})
-	fmt.Fprintf(os.Stderr, "acp-mcpd 0.1.0 listening on %s%s\n", cfg.Server.Listen, cfg.Server.Path)
+	aud.Log(audit.Event{Event: "server_start", Outcome: "ok", Meta: map[string]any{"listen": cfg.Server.Listen, "cgroup_enabled": cfg.Cgroup.Enabled, "credential_mode": cfg.Security.CredentialMode}})
+	fmt.Fprintf(os.Stderr, "acp-mcpd 0.1.1 listening on %s%s\n", cfg.Server.Listen, cfg.Server.Path)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		fmt.Fprintf(os.Stderr, "acp-mcpd: serve error: %v\n", err)
 		os.Exit(1)

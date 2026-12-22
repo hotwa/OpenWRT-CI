@@ -22,6 +22,7 @@ type RunRequest struct {
 	JobID      string
 	AgentName  string
 	Agent      config.AgentConfig
+	Security   config.SecurityConfig
 	Cwd        string
 	Prompt     string
 	MaxOutput  int
@@ -151,7 +152,7 @@ func (c *denyClient) SessionUpdate(_ context.Context, n acp.SessionNotification)
 func Run(ctx context.Context, req RunRequest) (res RunResult, retErr error) {
 	start := time.Now()
 
-	env, err := security.BuildAgentEnv(req.Agent)
+	env, err := security.BuildAgentEnv(req.Agent, req.Security)
 	if err != nil {
 		return res, err
 	}
@@ -241,7 +242,7 @@ func Run(ctx context.Context, req RunRequest) (res RunResult, retErr error) {
 			Fs:       acp.FileSystemCapabilities{ReadTextFile: false, WriteTextFile: false},
 			Terminal: false,
 		},
-		ClientInfo: &acp.Implementation{Name: "acp-mcpd", Version: "0.1.0"},
+		ClientInfo: &acp.Implementation{Name: "acp-mcpd", Version: "0.1.1"},
 	})
 	initCancel()
 	if err != nil {

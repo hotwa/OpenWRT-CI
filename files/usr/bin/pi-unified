@@ -1,0 +1,64 @@
+#!/bin/sh
+# Unified launcher for Pi (keeps signed /data/node/bin/pi immutable and never
+# sets global PI_CODING_AGENT_DIR in /etc/profile.d).
+set -eu
+
+DATA_ROOT="${PI_DATA_ROOT:-/data}"
+PROC_MOUNTS="${PI_PROC_MOUNTS:-/proc/mounts}"
+ENV_COMMON="${AGENT_ENV_COMMON:-/usr/libexec/agent-env-common.sh}"
+REAL_BIN="${PI_REAL_BIN:-$DATA_ROOT/node/bin/pi}"
+[ -x "$REAL_BIN" ] || REAL_BIN="/opt/node/bin/pi"
+
+if [ -r "$ENV_COMMON" ]; then
+	# shellcheck source=/dev/null
+	. "$ENV_COMMON"
+fi
+
+if ! agent_data_mounted "$DATA_ROOT" "$PROC_MOUNTS"; then
+	echo "pi-unified: $DATA_ROOT is not a mounted ext4/f2fs block device; refusing overlay fallback" >&2
+	exit 1
+fi
+
+_ro_info=0
+if [ "$#" -eq 1 ]; then
+	case "$1" in
+		--version|-v|--help|-h) _ro_info=1 ;;
+	esac
+fi
+
+if [ "$_ro_info" -eq 0 ] && ! agent_data_rw_mounted "$DATA_ROOT" "$PROC_MOUNTS"; then
+	echo "pi-unified: $DATA_ROOT is not writable; refusing overlay fallback" >&2
+	exit 1
+fi
+
+[ -x "$REAL_BIN" ] || {
+	echo "pi-unified: Pi binary not found: $REAL_BIN" >&2
+	exit 1
+}
+
+# Recursion guard.
+_self="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
+_target="$(readlink -f "$REAL_BIN" 2>/dev/null || printf '%s' "$REAL_BIN")"
+if [ "$_self" = "$_target" ]; then
+	echo "pi-unified: refusing recursive exec of $REAL_BIN" >&2
+	exit 1
+fi
+
+agent_load_hindsight_env "$DATA_ROOT"
+
+if agent_unified_homes_enabled "$DATA_ROOT" "${PI_UNIFIED_HOME:-}"; then
+	_pi_home="$DATA_ROOT/agents/acp-mcpd/homes/pi"
+	export HOME="$_pi_home"
+	export PI_CODING_AGENT_DIR="${PI_CODING_AGENT_DIR:-$_pi_home/agent}"
+	export XDG_CONFIG_HOME="$_pi_home/config"
+	export XDG_CACHE_HOME="$_pi_home/cache"
+	export XDG_DATA_HOME="$_pi_home/data"
+	export XDG_STATE_HOME="$_pi_home/state"
+	if [ "$_ro_info" -eq 0 ]; then
+		mkdir -p "$PI_CODING_AGENT_DIR" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" 2>/dev/null || true
+	fi
+else
+	export PI_CODING_AGENT_DIR="${PI_CODING_AGENT_DIR:-$DATA_ROOT/pi/agent}"
+fi
+
+exec "$REAL_BIN" "$@"

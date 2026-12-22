@@ -97,4 +97,15 @@ out="$(OMP_DATA_ROOT="$TMP/data" OMP_PROC_MOUNTS="$TMP/mounts.ok" \
   "$PKG/files/usr/bin/omp")"
 [ "$out" = "mock-omp-bin" ]
 
+grep -Fq 'DATA_RUNTIME_STATE' "$PKG/files/etc/profile.d/27-omp.sh"
+! grep -Fq 'DATA_RVICE_STATE' "$PKG/files/etc/profile.d/27-omp.sh"
+# 5) --version skips omp-runtime prepare (no write attempt required)
+cat > "$TMP/fake-mgr" <<'EOF'
+#!/bin/sh
+echo "PREPARE_CALLED:$*" >&2
+exit 99
+EOF
+chmod +x "$TMP/fake-mgr"
+ver_out="$(OMP_DATA_ROOT="$TMP/data" OMP_PROC_MOUNTS="$TMP/mounts.ok" OMP_RUNTIME_MGR="$TMP/fake-mgr" AGENT_ENV_COMMON="$ROOT_DIR/files/usr/libexec/agent-env-common.sh" "$PKG/files/usr/bin/omp" --version)"
+[ "$ver_out" = "mock-omp-bin" ]
 echo "PASS: test_omp_runtime.sh"

@@ -17,7 +17,7 @@ cfg() {
 log() { logger -t acp-mcpd "$*" 2>/dev/null || true; }
 
 start_service() {
-	local enabled home conf listen cg mem_high mem_max pids_max en_oc en_omp en_cmdc
+	local enabled home conf listen cg mem_high mem_max pids_max en_oc en_omp en_cmdc cred_mode
 	enabled="$(cfg enabled '0')"
 	[ "$enabled" = "1" ] || return 0
 
@@ -31,13 +31,14 @@ start_service() {
 	en_oc="$(cfg enable_opencode '1')"
 	en_omp="$(cfg enable_omp '1')"
 	en_cmdc="$(cfg enable_command_code '0')"
+	cred_mode="$(cfg credential_mode 'isolated')"
 
 	case "$listen" in
 		127.0.0.1:*|localhost:*|\[::1\]:*) ;;
 		*) log "refusing non-loopback listen '$listen'; service not started"; return 0 ;;
 	esac
 
-	ACP_MCPD_HOME="$home" 	ACP_MCPD_CONFIG="$conf" 	ACP_MCPD_LISTEN="$listen" 	ACP_MCPD_CGROUP_ENABLED="$cg" 	ACP_MCPD_MEMORY_HIGH_MIB="$mem_high" 	ACP_MCPD_MEMORY_MAX_MIB="$mem_max" 	ACP_MCPD_PIDS_MAX="$pids_max" 	ACP_MCPD_ENABLE_OPENCODE="$en_oc" 	ACP_MCPD_ENABLE_OMP="$en_omp" 	ACP_MCPD_ENABLE_COMMAND_CODE="$en_cmdc" 		/usr/libexec/acp-mcpd-prepare || {
+	ACP_MCPD_HOME="$home" 	ACP_MCPD_CONFIG="$conf" 	ACP_MCPD_LISTEN="$listen" 	ACP_MCPD_CGROUP_ENABLED="$cg" 	ACP_MCPD_MEMORY_HIGH_MIB="$mem_high" 	ACP_MCPD_MEMORY_MAX_MIB="$mem_max" 	ACP_MCPD_PIDS_MAX="$pids_max" 	ACP_MCPD_ENABLE_OPENCODE="$en_oc" 	ACP_MCPD_ENABLE_OMP="$en_omp" 	ACP_MCPD_ENABLE_COMMAND_CODE="$en_cmdc" 	ACP_MCPD_CREDENTIAL_MODE="$cred_mode" 		/usr/libexec/acp-mcpd-prepare || {
 		log "data partition unavailable or prepare failed; service not started"
 		return 0
 	}

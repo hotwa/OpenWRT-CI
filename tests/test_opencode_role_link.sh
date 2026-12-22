@@ -10,7 +10,7 @@ pass() { printf 'PASS: %s\n' "$*"; }
 sh -n "$LINKER"
 sh -n "$INIT"
 grep -Fq 'OPENCODE_CONFIG_DIR="${OPENCODE_CONFIG_DIR:-/data/opencode/config/opencode}"' "$LINKER"
-grep -Fq 'XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/data/opencode/config}"' "$ROOT_DIR/files/usr/bin/opencode"
+grep -Fq 'export XDG_CONFIG_HOME="$DATA_ROOT/opencode/config"' "$ROOT_DIR/files/usr/bin/opencode"
 grep -Fq 'OPENCODE_CONFIG_DIR="$CONFIG_DIR" /usr/sbin/opencode-role-link' "$INIT"
 grep -Fq 'OPENCODE_CONFIG_DIR="$DATA_ROOT/opencode/config/opencode" OPENCODE_ROLE_CARD="$DATA_ROOT/multica/openwrt-agent.md"' "$ROOT_DIR/files/etc/uci-defaults/99-auto-mount-data"
 pass 'nested default matches wrapper XDG root and startup hook passes effective directory'

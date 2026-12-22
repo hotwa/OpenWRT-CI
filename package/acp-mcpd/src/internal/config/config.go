@@ -46,6 +46,8 @@ type SecurityConfig struct {
 	ClientTerminal     bool   `json:"client_terminal"`
 	InjectMCPServers   bool   `json:"inject_mcp_servers"`
 	InheritEnvironment bool   `json:"inherit_environment"`
+	CredentialMode     string `json:"credential_mode,omitempty"`
+	HindsightEnvFile   string `json:"hindsight_env_file,omitempty"`
 }
 
 type CgroupConfig struct {
@@ -166,6 +168,12 @@ func (c *Config) ApplyDefaultsAndValidate() error {
 	}
 	if c.Security.InjectMCPServers || c.Security.InheritEnvironment {
 		return errors.New("inject_mcp_servers and inherit_environment must be false")
+	}
+	if c.Security.CredentialMode == "" {
+		c.Security.CredentialMode = "isolated"
+	}
+	if c.Security.CredentialMode != "isolated" && c.Security.CredentialMode != "shared" {
+		return fmt.Errorf("unsupported security.credential_mode %q: must be 'isolated' or 'shared'", c.Security.CredentialMode)
 	}
 	if c.Cgroup.Root == "" {
 		c.Cgroup.Root = "/sys/fs/cgroup/acp-mcpd"

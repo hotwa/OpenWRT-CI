@@ -12,4 +12,6 @@ config acp_mcpd 'main'
 	option enable_opencode '1'
 	option enable_omp '1'
 	option enable_command_code '0'
+	# isolated (default) or shared (allows shared Hindsight/CommandCode env on single-owner routers)
+	option credential_mode 'isolated'
 	option magpie_url 'http://127.0.0.1:3425/v1'

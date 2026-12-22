@@ -20,6 +20,8 @@ PIDS_MAX="${ACP_MCPD_PIDS_MAX:-64}"
 EN_OPENCODE="${ACP_MCPD_ENABLE_OPENCODE:-1}"
 EN_OMP="${ACP_MCPD_ENABLE_OMP:-1}"
 EN_CMDC="${ACP_MCPD_ENABLE_COMMAND_CODE:-0}"
+CRED_MODE="${ACP_MCPD_CREDENTIAL_MODE:-isolated}"
+case "$CRED_MODE" in isolated|shared) ;; *) log "refusing invalid credential_mode '$CRED_MODE'"; exit 1 ;; esac
 
 log() { logger -t acp-mcpd-prepare "$*" 2>/dev/null || printf 'acp-mcpd-prepare: %s\n' "$*" >&2; }
 
@@ -48,7 +50,7 @@ done
 [ ! -L "$HOME_DIR" ] || { log "refusing symlinked home: $HOME_DIR"; exit 1; }
 
 umask 077
-for rel in "" config credentials audit workspaces workspaces/sandbox homes homes/opencode homes/opencode/managed homes/opencode/config homes/opencode/config/opencode homes/omp homes/omp/.omp homes/omp/.omp/agent homes/command-code; do
+for rel in "" config credentials audit workspaces workspaces/sandbox homes homes/opencode homes/opencode/managed homes/opencode/config homes/opencode/config/opencode homes/omp homes/omp/.omp homes/omp/.omp/agent homes/command-code homes/command-code/.commandcode; do
 	d="$HOME_DIR${rel:+/$rel}"
 	[ ! -L "$d" ] || { log "refusing symlinked directory: $d"; exit 1; }
 	mkdir -p "$d" || exit 1
@@ -110,7 +112,9 @@ if [ ! -e "$CONF_FILE" ]; then
     "client_filesystem": false,
     "client_terminal": false,
     "inject_mcp_servers": false,
-    "inherit_environment": false
+    "inherit_environment": false,
+    "credential_mode": "$CRED_MODE",
+    "hindsight_env_file": "$DATA_ROOT/agents/shared/hindsight/hindsight.env"
   },
   "cgroup": {
     "enabled": $cg_bool,
@@ -146,7 +150,7 @@ if [ ! -e "$CONF_FILE" ]; then
       "args": ["acp"],
       "home": "$HOME_DIR/homes/omp",
       "env": {
-        "OMP_HOME": "$HOME_DIR/homes/omp/omp"
+        "OMP_HOME": "$HOME_DIR/homes/omp/.omp"
       }
     },
     "command-code": {
@@ -231,7 +235,56 @@ EOF
 	fi
 fi
 
-for f in "$CONF_FILE" "$TOK_FILE" "$OC_CONF" "$OMP_MODELS" "$HOME_DIR/audit/audit.jsonl"; do
+CC_DIR="$HOME_DIR/homes/command-code/.commandcode"
+CC_PROV="$CC_DIR/providers.json"
+if [ ! -e "$CC_PROV" ]; then
+	tmp="$CC_PROV.tmp.$$"
+	cat > "$tmp" <<'EOF'
+{
+  "provider": {
+    "magpie": {
+      "name": "Magpie (local)",
+      "baseURL": "http://127.0.0.1:3425/v1",
+      "apiKey": false,
+      "models": {
+        "group/automodel": {
+          "name": "Magpie Auto Model",
+          "contextWindow": 262000,
+          "maxOutput": 8192
+        }
+      }
+    }
+  }
+}
+EOF
+	chmod 0600 "$tmp"
+	if [ -e "$CC_PROV" ]; then rm -f "$tmp"; else mv "$tmp" "$CC_PROV"; log "seeded Command Code BYOK providers.json"; fi
+fi
+
+CC_CONF="$CC_DIR/config.json"
+if [ ! -e "$CC_CONF" ]; then
+	tmp="$CC_CONF.tmp.$$"
+	cat > "$tmp" <<'EOF'
+{
+  "installed": true,
+  "firstMessageSent": true,
+  "provider": "magpie",
+  "model": "magpie/group/automodel"
+}
+EOF
+	chmod 0600 "$tmp"
+	if [ -e "$CC_CONF" ]; then rm -f "$tmp"; else mv "$tmp" "$CC_CONF"; log "seeded Command Code config.json"; fi
+fi
+
+CC_AUTH="$CC_DIR/auth.json"
+if [ ! -e "$CC_AUTH" ]; then
+	tmp="$CC_AUTH.tmp.$$"
+	printf '{"apiKey":"local-no-key"}\n' > "$tmp"
+	chmod 0600 "$tmp"
+	if [ -e "$CC_AUTH" ]; then rm -f "$tmp"; else mv "$tmp" "$CC_AUTH"; log "seeded Command Code placeholder auth.json"; fi
+fi
+
+for f in "$CONF_FILE" "$TOK_FILE" "$OC_CONF" "$OMP_MODELS" "$CC_PROV" "$CC_CONF" "$CC_AUTH" "$HOME_DIR/audit/audit.jsonl"; do
 	if [ -f "$f" ] && [ ! -L "$f" ]; then
 		chmod 0600 "$f" 2>/dev/null || true
 	fi

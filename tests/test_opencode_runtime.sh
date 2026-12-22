@@ -344,8 +344,7 @@ grep -Fq 'restart()' "$INIT_SCRIPT" && pass "init.d has restart()" || fail "init
 echo "== profile.d structure =="
 
 grep -Fq 'OPENCODE_DISABLE_LSP_DOWNLOAD=1' "$PROFILE_SCRIPT" && pass "profile.d disables LSP download" || fail "profile.d disables LSP download"
-grep -Fq 'persistent:/data' "$PROFILE_SCRIPT" && pass "profile.d gates on persistent /data" || fail "profile.d gates on persistent /data"
-grep -Fq 'XDG_CONFIG_HOME=/data/opencode/config' "$PROFILE_SCRIPT" && pass "profile.d sets XDG_CONFIG_HOME" || fail "profile.d sets XDG_CONFIG_HOME"
+! grep -Eq 'export XDG_(CONFIG|CACHE|DATA|STATE)_HOME' "$PROFILE_SCRIPT" && pass "profile.d does not pollute global XDG_*" || fail "profile.d does not pollute global XDG_*"
 
 # ---------------------------------------------------------------------------
 # 8. wrapper: structure
@@ -355,6 +354,7 @@ echo "== wrapper structure =="
 grep -Eq 'RUNTIME_MGR.*install' "$WRAPPER_SCRIPT" && pass "wrapper triggers install on demand" || fail "wrapper triggers install on demand"
 grep -Fq 'exec "$REAL_BIN" "$@"' "$WRAPPER_SCRIPT" && pass "wrapper execs real binary" || fail "wrapper execs real binary"
 grep -Fq 'OPENCODE_DISABLE_LSP_DOWNLOAD' "$WRAPPER_SCRIPT" && pass "wrapper sets LSP disable env" || fail "wrapper sets LSP disable env"
+grep -Fq 'agent_data_mounted' "$WRAPPER_SCRIPT" && pass "wrapper verifies /proc/mounts before running" || fail "wrapper verifies /proc/mounts before running"
 
 # ---------------------------------------------------------------------------
 # 9. opencode.json: CommandCode provider config
@@ -410,7 +410,7 @@ fi
 echo "== wrapper CommandCode key injection =="
 
 grep -Fq 'COMMANDCODE_API_KEY' "$WRAPPER_SCRIPT" && pass "wrapper references COMMANDCODE_API_KEY" || fail "wrapper references COMMANDCODE_API_KEY"
-grep -Fq '/data/commandcode/auth.json' "$WRAPPER_SCRIPT" && pass "wrapper reads /data/commandcode/auth.json" || fail "wrapper reads /data/commandcode/auth.json"
+grep -Fq '$DATA_ROOT/commandcode/auth.json' "$WRAPPER_SCRIPT" && pass "wrapper reads /data/commandcode/auth.json" || fail "wrapper reads /data/commandcode/auth.json"
 grep -Fq '/etc/commandcode/auth.json' "$WRAPPER_SCRIPT" && pass "wrapper falls back to /etc/commandcode/auth.json" || fail "wrapper falls back to /etc/commandcode/auth.json"
 grep -Fq 'export COMMANDCODE_API_KEY' "$WRAPPER_SCRIPT" && pass "wrapper exports COMMANDCODE_API_KEY" || fail "wrapper exports COMMANDCODE_API_KEY"
 

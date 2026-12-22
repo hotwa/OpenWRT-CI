@@ -150,6 +150,7 @@ func (m *Manager) Submit(p SubmitParams) (Job, error) {
 	m.active = j
 	m.jobs[id] = j
 	m.order = append(m.order, id)
+	initial := j.snapshot()
 	m.mu.Unlock()
 
 	if m.audit != nil {
@@ -157,7 +158,7 @@ func (m *Manager) Submit(p SubmitParams) (Job, error) {
 	}
 
 	go m.runJob(ctx, cancel, j, ag, cwd, prompt, time.Duration(timeoutSec)*time.Second)
-	return j.snapshot(), nil
+	return initial, nil
 }
 
 func (m *Manager) runJob(ctx context.Context, cancel context.CancelFunc, j *Job, ag config.AgentConfig, cwd, prompt string, timeout time.Duration) {
@@ -172,6 +173,7 @@ func (m *Manager) runJob(ctx context.Context, cancel context.CancelFunc, j *Job,
 		JobID:      j.ID,
 		AgentName:  j.Agent,
 		Agent:      ag,
+		Security:   m.cfg.Security,
 		Cwd:        cwd,
 		Prompt:     prompt,
 		MaxOutput:  m.cfg.Jobs.MaxOutputBytes,
@@ -245,13 +247,31 @@ func (m *Manager) runJob(ctx context.Context, cancel context.CancelFunc, j *Job,
 }
 
 func (m *Manager) Get(id string) (Job, error) {
+	return m.Wait(context.Background(), id, 0)
+}
+
+// Wait does not hold the job lock or cancel the job if the reader disconnects.
+func (m *Manager) Wait(ctx context.Context, id string, limit time.Duration) (Job, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.evictLocked()
 	j, ok := m.jobs[id]
 	if !ok {
+		m.mu.Unlock()
 		return Job{}, ErrNotFound
 	}
+	if limit > 0 && j.FinishedAt.IsZero() {
+		m.mu.Unlock()
+		timer := time.NewTimer(limit)
+		defer timer.Stop()
+		select {
+		case <-j.done:
+		case <-timer.C:
+		case <-ctx.Done():
+			return Job{}, ctx.Err()
+		}
+		m.mu.Lock()
+	}
+	defer m.mu.Unlock()
 	return j.snapshot(), nil
 }
 
