@@ -158,6 +158,44 @@ PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data" \
 [ ! -L "$TMP/root-real/.picoclaw" ]
 [ "$(cat "$TMP/root-real/.picoclaw/marker")" = "keep" ]
 
+# 2b) Legacy uid/gid 65532 account (kept by sysupgrade -c) is migrated to 65530 and re-owned
+mkdir -p "$TMP/etc-legacy"
+printf 'root:x:0:0:root:/root:/bin/ash\npicoclaw:x:65532:65532:picoclaw:/data/agents/picoclaw:/bin/false\n' > "$TMP/etc-legacy/passwd"
+printf 'root:x:0:\npicoclaw:x:65532:\n' > "$TMP/etc-legacy/group"
+printf '/dev/mmcblk0p5 %s ext4 rw,relatime 0 0\n' "$TMP/data-legacy" > "$TMP/mounts.legacy"
+mkdir -p "$TMP/data-legacy/agents/picoclaw/workspace"
+printf 'old' > "$TMP/data-legacy/agents/picoclaw/workspace/old-file"
+: > "${CHOWN_LOG:-/dev/null}"
+PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data-legacy" \
+  PICOCLAW_ROOT_HOME="$TMP/root-legacy" \
+  PICOCLAW_PROC_MOUNTS="$TMP/mounts.legacy" \
+  PICOCLAW_ETC_DIR="$TMP/etc-legacy" \
+  PICOCLAW_TEMPLATE="$PKG/files/usr/share/picoclaw/config.template.json" \
+  PICOCLAW_MOUNT_WAIT=0 \
+  "$PKG/files/usr/libexec/picoclaw-prepare"
+grep -qx 'picoclaw:x:65530:65530:picoclaw:/data/agents/picoclaw:/bin/false' "$TMP/etc-legacy/passwd"
+grep -qx 'picoclaw:x:65530:' "$TMP/etc-legacy/group"
+[ "$(grep -c '^picoclaw:' "$TMP/etc-legacy/passwd")" -eq 1 ]
+if [ "$(id -u)" -eq 0 ]; then
+  [ "$(stat -c '%u:%g' "$TMP/data-legacy/agents/picoclaw/workspace/old-file")" = "65530:65530" ]
+else
+  grep -qx -- "-R 65530:65530 $TMP/data-legacy/agents/picoclaw" "$CHOWN_LOG"
+fi
+# Second run must be a no-op (no second -R chown) and keep a single account entry.
+: > "${CHOWN_LOG:-/dev/null}"
+PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data-legacy" \
+  PICOCLAW_ROOT_HOME="$TMP/root-legacy" \
+  PICOCLAW_PROC_MOUNTS="$TMP/mounts.legacy" \
+  PICOCLAW_ETC_DIR="$TMP/etc-legacy" \
+  PICOCLAW_TEMPLATE="$PKG/files/usr/share/picoclaw/config.template.json" \
+  PICOCLAW_MOUNT_WAIT=0 \
+  "$PKG/files/usr/libexec/picoclaw-prepare"
+[ "$(grep -c '^picoclaw:' "$TMP/etc-legacy/passwd")" -eq 1 ]
+grep -q '^picoclaw:x:65530:65530:' "$TMP/etc-legacy/passwd"
+if [ "$(id -u)" -ne 0 ]; then
+  ! grep -q -- '^\-R ' "$CHOWN_LOG" || fail 'legacy account migration re-ran chown -R on the second pass'
+fi
+
 # 3) Symlinked home must be refused
 ln -s "$TMP/elsewhere" "$TMP/data/agents/symlink-pico"
 if PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data" \
