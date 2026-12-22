@@ -1,0 +1,292 @@
+#!/bin/sh
+# Idempotent /data provisioning for acp-mcpd.
+#  - refuses unmounted /data (never writes overlay)
+#  - creates 0700 state/workspace/home directories
+#  - generates a 0600 random Bearer token only when absent
+#  - generates a 0600 config.json only when absent (never overwrites)
+set -eu
+
+DATA_ROOT="${ACP_MCPD_DATA_ROOT:-/data}"
+PROC_MOUNTS="${ACP_MCPD_PROC_MOUNTS:-/proc/mounts}"
+HOME_DIR="${ACP_MCPD_HOME:-$DATA_ROOT/agents/acp-mcpd}"
+CONF_FILE="${ACP_MCPD_CONFIG:-$HOME_DIR/config/config.json}"
+TOK_FILE="${ACP_MCPD_TOKEN_FILE:-$HOME_DIR/credentials/picoclaw.token}"
+LISTEN="${ACP_MCPD_LISTEN:-127.0.0.1:18791}"
+MOUNT_WAIT="${ACP_MCPD_MOUNT_WAIT:-30}"
+CGROUP_ENABLED="${ACP_MCPD_CGROUP_ENABLED:-1}"
+MEM_HIGH="${ACP_MCPD_MEMORY_HIGH_MIB:-640}"
+MEM_MAX="${ACP_MCPD_MEMORY_MAX_MIB:-896}"
+PIDS_MAX="${ACP_MCPD_PIDS_MAX:-64}"
+EN_OPENCODE="${ACP_MCPD_ENABLE_OPENCODE:-1}"
+EN_OMP="${ACP_MCPD_ENABLE_OMP:-1}"
+EN_CMDC="${ACP_MCPD_ENABLE_COMMAND_CODE:-0}"
+CRED_MODE="${ACP_MCPD_CREDENTIAL_MODE:-isolated}"
+case "$CRED_MODE" in isolated|shared) ;; *) log "refusing invalid credential_mode '$CRED_MODE'"; exit 1 ;; esac
+
+log() { logger -t acp-mcpd-prepare "$*" 2>/dev/null || printf 'acp-mcpd-prepare: %s\n' "$*" >&2; }
+
+data_mounted() {
+	awk -v target="$DATA_ROOT" '$2 == target && $1 ~ /^\/dev\// && $3 ~ /^(ext4|f2fs)$/ { found = 1 } END { exit !found }' "$PROC_MOUNTS" 2>/dev/null
+}
+
+case "$LISTEN" in
+	127.0.0.1:*|localhost:*|\[::1\]:*) ;;
+	*) log "refusing non-loopback listen '$LISTEN'"; exit 1 ;;
+esac
+
+case "$HOME_DIR" in
+	"$DATA_ROOT"/*) ;;
+	*) log "refusing home outside $DATA_ROOT: $HOME_DIR"; exit 1 ;;
+esac
+
+case "$MOUNT_WAIT" in ''|*[!0-9]*) MOUNT_WAIT=30 ;; esac
+waited=0
+while ! data_mounted; do
+	[ "$waited" -ge "$MOUNT_WAIT" ] && { log "data partition not mounted at $DATA_ROOT; refusing overlay writes"; exit 1; }
+	sleep 2
+	waited=$((waited + 2))
+done
+
+[ ! -L "$HOME_DIR" ] || { log "refusing symlinked home: $HOME_DIR"; exit 1; }
+
+umask 077
+for rel in "" config credentials audit workspaces workspaces/sandbox homes homes/opencode homes/opencode/managed homes/opencode/config homes/opencode/config/opencode homes/omp homes/omp/.omp homes/omp/.omp/agent homes/command-code homes/command-code/.commandcode; do
+	d="$HOME_DIR${rel:+/$rel}"
+	[ ! -L "$d" ] || { log "refusing symlinked directory: $d"; exit 1; }
+	mkdir -p "$d" || exit 1
+	chmod 0700 "$d" || exit 1
+done
+
+if [ ! -e "$TOK_FILE" ]; then
+	tmp="$TOK_FILE.tmp.$$"
+	if [ -r /dev/urandom ] && command -v sha256sum >/dev/null 2>&1; then
+		head -c 32 /dev/urandom | sha256sum | awk '{print $1}' > "$tmp"
+	elif command -v openssl >/dev/null 2>&1; then
+		openssl rand -hex 32 > "$tmp"
+	else
+		log "no entropy/hash tool available to generate token"
+		exit 1
+	fi
+	chmod 0600 "$tmp"
+	if [ -e "$TOK_FILE" ]; then
+		rm -f "$tmp"
+	else
+		mv "$tmp" "$TOK_FILE"
+		log "generated bearer token at $TOK_FILE"
+	fi
+fi
+
+cg_bool=false; [ "$CGROUP_ENABLED" = "1" ] && cg_bool=true
+oc_bool=false; [ "$EN_OPENCODE" = "1" ] && oc_bool=true
+omp_bool=false; [ "$EN_OMP" = "1" ] && omp_bool=true
+cmdc_bool=false; [ "$EN_CMDC" = "1" ] && cmdc_bool=true
+
+case "$MEM_HIGH" in ''|*[!0-9]*) MEM_HIGH=640 ;; esac
+case "$MEM_MAX" in ''|*[!0-9]*) MEM_MAX=896 ;; esac
+case "$PIDS_MAX" in ''|*[!0-9]*) PIDS_MAX=64 ;; esac
+
+if [ ! -e "$CONF_FILE" ]; then
+	tmp="$CONF_FILE.tmp.$$"
+	cat > "$tmp" <<EOF
+{
+  "server": {
+    "listen": "$LISTEN",
+    "path": "/mcp",
+    "token_file": "$TOK_FILE",
+    "max_request_bytes": 65536
+  },
+  "jobs": {
+    "max_concurrency": 1,
+    "max_queue": 0,
+    "default_timeout_seconds": 180,
+    "max_timeout_seconds": 300,
+    "cancel_grace_seconds": 3,
+    "kill_grace_seconds": 2,
+    "max_output_bytes": 262144,
+    "history_limit": 32,
+    "result_ttl_seconds": 1800
+  },
+  "security": {
+    "permission_policy": "deny",
+    "allow_always": false,
+    "client_filesystem": false,
+    "client_terminal": false,
+    "inject_mcp_servers": false,
+    "inherit_environment": false,
+    "credential_mode": "$CRED_MODE",
+    "hindsight_env_file": "$DATA_ROOT/agents/shared/hindsight/hindsight.env"
+  },
+  "cgroup": {
+    "enabled": $cg_bool,
+    "root": "/sys/fs/cgroup/acp-mcpd",
+    "memory_high_mib": $MEM_HIGH,
+    "memory_max_mib": $MEM_MAX,
+    "pids_max": $PIDS_MAX,
+    "cpu_max": ""
+  },
+  "audit": {
+    "path": "$HOME_DIR/audit/audit.jsonl",
+    "max_bytes": 8388608
+  },
+  "workspaces": {
+    "sandbox": {
+      "root": "$HOME_DIR/workspaces/sandbox"
+    }
+  },
+  "agents": {
+    "opencode": {
+      "enabled": $oc_bool,
+      "command": "/usr/bin/opencode",
+      "args": ["acp", "--pure"],
+      "home": "$HOME_DIR/homes/opencode",
+      "env": {
+        "OPENCODE_CONFIG": "$HOME_DIR/homes/opencode/config/opencode/opencode.json",
+        "OPENCODE_TEST_MANAGED_CONFIG_DIR": "$HOME_DIR/homes/opencode/managed"
+      }
+    },
+    "omp": {
+      "enabled": $omp_bool,
+      "command": "/usr/bin/omp",
+      "args": ["acp"],
+      "home": "$HOME_DIR/homes/omp",
+      "env": {
+        "OMP_HOME": "$HOME_DIR/homes/omp/.omp"
+      }
+    },
+    "command-code": {
+      "enabled": $cmdc_bool,
+      "command": "/data/agent-runtime/current/node/bin/command-code",
+      "args": ["acp"],
+      "home": "$HOME_DIR/homes/command-code"
+    }
+  }
+}
+EOF
+	chmod 0600 "$tmp"
+	if [ -e "$CONF_FILE" ]; then
+		rm -f "$tmp"
+	else
+		mv "$tmp" "$CONF_FILE"
+		log "created default config at $CONF_FILE"
+	fi
+fi
+
+OC_CONF="$HOME_DIR/homes/opencode/config/opencode/opencode.json"
+if [ ! -e "$OC_CONF" ]; then
+	tmp="$OC_CONF.tmp.$$"
+	cat > "$tmp" <<'EOF'
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "magpie/group/automodel",
+  "small_model": "magpie/group/automodel",
+  "provider": {
+    "magpie": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Magpie (local)",
+      "options": {
+        "baseURL": "http://127.0.0.1:3425/v1",
+        "apiKey": "local-no-key"
+      },
+      "models": {
+        "group/automodel": {
+          "name": "Auto Model (Magpie)",
+          "reasoning": true,
+          "tool_call": true,
+          "limit": {
+            "context": 262000,
+            "output": 8192
+          }
+        }
+      }
+    }
+  }
+}
+EOF
+	chmod 0600 "$tmp"
+	if [ -e "$OC_CONF" ]; then
+		rm -f "$tmp"
+	else
+		mv "$tmp" "$OC_CONF"
+		log "seeded isolated OpenCode Magpie config at $OC_CONF"
+	fi
+fi
+
+OMP_MODELS="$HOME_DIR/homes/omp/.omp/agent/models.yml"
+if [ ! -e "$OMP_MODELS" ]; then
+	tmp="$OMP_MODELS.tmp.$$"
+	cat > "$tmp" <<'EOF'
+# Default isolated oh-my-pi (omp) provider template pointing at local Magpie.
+# Placeholder apiKey avoids storing any real provider secrets in firmware.
+providers:
+  magpie:
+    baseUrl: http://127.0.0.1:3425/v1
+    api: openai-completions
+    apiKey: local-no-key
+    models:
+      - id: group/automodel
+        name: Magpie Auto Model
+EOF
+	chmod 0600 "$tmp"
+	if [ -e "$OMP_MODELS" ]; then
+		rm -f "$tmp"
+	else
+		mv "$tmp" "$OMP_MODELS"
+		log "seeded isolated omp Magpie models.yml at $OMP_MODELS"
+	fi
+fi
+
+CC_DIR="$HOME_DIR/homes/command-code/.commandcode"
+CC_PROV="$CC_DIR/providers.json"
+if [ ! -e "$CC_PROV" ]; then
+	tmp="$CC_PROV.tmp.$$"
+	cat > "$tmp" <<'EOF'
+{
+  "provider": {
+    "magpie": {
+      "name": "Magpie (local)",
+      "baseURL": "http://127.0.0.1:3425/v1",
+      "apiKey": false,
+      "models": {
+        "group/automodel": {
+          "name": "Magpie Auto Model",
+          "contextWindow": 262000,
+          "maxOutput": 8192
+        }
+      }
+    }
+  }
+}
+EOF
+	chmod 0600 "$tmp"
+	if [ -e "$CC_PROV" ]; then rm -f "$tmp"; else mv "$tmp" "$CC_PROV"; log "seeded Command Code BYOK providers.json"; fi
+fi
+
+CC_CONF="$CC_DIR/config.json"
+if [ ! -e "$CC_CONF" ]; then
+	tmp="$CC_CONF.tmp.$$"
+	cat > "$tmp" <<'EOF'
+{
+  "installed": true,
+  "firstMessageSent": true,
+  "provider": "magpie",
+  "model": "magpie/group/automodel"
+}
+EOF
+	chmod 0600 "$tmp"
+	if [ -e "$CC_CONF" ]; then rm -f "$tmp"; else mv "$tmp" "$CC_CONF"; log "seeded Command Code config.json"; fi
+fi
+
+CC_AUTH="$CC_DIR/auth.json"
+if [ ! -e "$CC_AUTH" ]; then
+	tmp="$CC_AUTH.tmp.$$"
+	printf '{"apiKey":"local-no-key"}\n' > "$tmp"
+	chmod 0600 "$tmp"
+	if [ -e "$CC_AUTH" ]; then rm -f "$tmp"; else mv "$tmp" "$CC_AUTH"; log "seeded Command Code placeholder auth.json"; fi
+fi
+
+for f in "$CONF_FILE" "$TOK_FILE" "$OC_CONF" "$OMP_MODELS" "$CC_PROV" "$CC_CONF" "$CC_AUTH" "$HOME_DIR/audit/audit.jsonl"; do
+	if [ -f "$f" ] && [ ! -L "$f" ]; then
+		chmod 0600 "$f" 2>/dev/null || true
+	fi
+done
+exit 0

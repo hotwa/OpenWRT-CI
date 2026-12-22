@@ -7,6 +7,27 @@
 START=92
 STOP=10
 
+OPENCODE_TEMPLATE="${OPENCODE_TEMPLATE:-/usr/share/opencode/opencode.json}"
+OPENCODE_LEGACY_ETC="${OPENCODE_LEGACY_ETC:-/etc/opencode/opencode.json}"
+
+# OpenCode 1.18+ treats /etc/opencode/opencode.json as the highest-priority
+# managed/enterprise config, overriding user /data configs, OPENCODE_CONFIG,
+# and OPENCODE_CONFIG_CONTENT.  Retire only the old firmware-shipped template
+# (identified by both built-in providers) so custom managed configs stay intact.
+retire_legacy_managed_template() {
+	[ -f "$OPENCODE_LEGACY_ETC" ] && [ ! -L "$OPENCODE_LEGACY_ETC" ] || return 0
+	if grep -Fq 'https://api.commandcode.ai/provider/v1' "$OPENCODE_LEGACY_ETC" 2>/dev/null && \
+	   grep -Fq '"local-sglang"' "$OPENCODE_LEGACY_ETC" 2>/dev/null; then
+		local bak="${OPENCODE_LEGACY_ETC}.legacy-bak"
+		if [ -e "$bak" ]; then
+			bak="${bak}.$(date +%Y%m%d%H%M%S 2>/dev/null || echo $$)"
+		fi
+		if mv "$OPENCODE_LEGACY_ETC" "$bak"; then
+			logger -t opencode-runtime "moved legacy firmware template $OPENCODE_LEGACY_ETC to $bak"
+		fi
+	fi
+}
+
 start() {
 	# opencode is intentionally not provisioned on low-memory devices
 	# (re-ss-01, 896MB RAM): firmware built for that board ships without
@@ -15,6 +36,8 @@ start() {
 		logger -t opencode-runtime "opencode not enabled on this device (no release metadata)"
 		return 0
 	}
+
+	retire_legacy_managed_template
 
 	# Kick off a bounded boot-install retry worker in the background. WAN/DNS
 	# may not be ready yet at START=92; retry without blocking later services.
@@ -51,8 +74,8 @@ start() {
 
 		# First-boot migration: copy firmware default config if absent.
 		if [ ! -f "$CONFIG_FILE" ] && \
-			[ -f /etc/opencode/opencode.json ]; then
-			cp /etc/opencode/opencode.json "$CONFIG_FILE"
+			[ -f "$OPENCODE_TEMPLATE" ]; then
+			cp "$OPENCODE_TEMPLATE" "$CONFIG_FILE"
 			chmod 0644 "$CONFIG_FILE"
 			logger -t opencode-runtime "copied default opencode.json to nested /data path"
 		fi
@@ -61,12 +84,12 @@ start() {
 		# CommandCode default or local SGLang fallback provider, back it up and
 		# replace with the firmware default. Idempotent once both are present.
 		if [ -f "$CONFIG_FILE" ] && \
-			[ -f /etc/opencode/opencode.json ] && \
+			[ -f "$OPENCODE_TEMPLATE" ] && \
 			{ ! grep -q '"commandcode"' "$CONFIG_FILE" 2>/dev/null || \
 			  ! grep -q '"local-sglang"' "$CONFIG_FILE" 2>/dev/null; }; then
 			cp -p "$CONFIG_FILE" \
 				"$CONFIG_FILE.bak.$(date +%Y%m%d%H%M%S 2>/dev/null || echo pre-commandcode)"
-			cp /etc/opencode/opencode.json "$CONFIG_FILE"
+			cp "$OPENCODE_TEMPLATE" "$CONFIG_FILE"
 			chmod 0644 "$CONFIG_FILE"
 			logger -t opencode-runtime "migrated opencode.json to include CommandCode and local SGLang providers (backup kept)"
 		fi

@@ -41,7 +41,7 @@ warn()     { echo "WARN: $*" >&2; }
 # device-side opencode component sees "not enabled".
 if [ "${WRT_EXPECTED_DEVICE:-}" = "jdcloud_re-ss-01" ]; then
 	log_info "WRT_EXPECTED_DEVICE=jdcloud_re-ss-01: opencode disabled (896MB RAM device)"
-	rm -rf "$TARGET_FILES/etc/opencode"
+	rm -rf "$TARGET_FILES/etc/opencode" "$TARGET_FILES/usr/share/opencode"
 	exit 0
 fi
 

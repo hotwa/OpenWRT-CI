@@ -1,0 +1,17 @@
+# acp-mcpd Streamable HTTP MCP -> stdio ACP bridge configuration.
+# Disabled by default until workspaces/agents are reviewed on the target router.
+config acp_mcpd 'main'
+	option enabled '0'
+	option home '/data/agents/acp-mcpd'
+	option config '/data/agents/acp-mcpd/config/config.json'
+	option listen '127.0.0.1:18791'
+	option cgroup_enabled '1'
+	option memory_high_mib '640'
+	option memory_max_mib '896'
+	option pids_max '64'
+	option enable_opencode '1'
+	option enable_omp '1'
+	option enable_command_code '0'
+	# isolated (default) or shared (allows shared Hindsight/CommandCode env on single-owner routers)
+	option credential_mode 'isolated'
+	option magpie_url 'http://127.0.0.1:3425/v1'

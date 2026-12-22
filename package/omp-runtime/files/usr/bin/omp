@@ -1,22 +1,86 @@
 #!/bin/sh
 # Thin wrapper for oh-my-pi (omp). Never writes to /overlay when /data is
-# unmounted and never overrides global PI_CODING_AGENT_DIR (which belongs to pi).
+# unmounted, skips runtime prepare on read-only info flags (--version/--help),
+# keeps runtime under /data/omp/versions, and supports unified per-agent HOME.
 set -eu
 
 DATA_ROOT="${OMP_DATA_ROOT:-/data}"
 PROC_MOUNTS="${OMP_PROC_MOUNTS:-/proc/mounts}"
 RUNTIME_MGR="${OMP_RUNTIME_MGR:-/usr/sbin/omp-runtime}"
+ENV_COMMON="${AGENT_ENV_COMMON:-/usr/libexec/agent-env-common.sh}"
 OMP_BIN="$DATA_ROOT/omp/current/omp"
 
-awk -v target="$DATA_ROOT" '$2 == target && $1 ~ /^\/dev\// && $3 ~ /^(ext4|f2fs)$/ { found = 1 } END { exit !found }' "$PROC_MOUNTS" 2>/dev/null || {
+if [ -r "$ENV_COMMON" ]; then
+	# shellcheck source=/dev/null
+	. "$ENV_COMMON"
+fi
+
+if command -v agent_data_mounted >/dev/null 2>&1; then
+	agent_data_mounted "$DATA_ROOT" "$PROC_MOUNTS"
+else
+	awk -v target="$DATA_ROOT" '$2 == target && $1 ~ /^\/dev\// && $3 ~ /^(ext4|f2fs)$/ { found = 1 } END { exit !found }' "$PROC_MOUNTS" 2>/dev/null
+fi || {
 	echo "omp: $DATA_ROOT is not a mounted ext4/f2fs block device; refusing to run or write overlay" >&2
 	exit 1
 }
 
+_ro_info=0
+if [ "$#" -eq 1 ]; then
+	case "$1" in
+		--version|-V|--help|-h) _ro_info=1 ;;
+	esac
+fi
+
 if [ ! -x "$OMP_BIN" ]; then
+	if ! agent_data_rw_mounted "$DATA_ROOT" "$PROC_MOUNTS" 2>/dev/null && [ "$_ro_info" -eq 0 ]; then
+		echo "omp: $DATA_ROOT is not writable; cannot install runtime" >&2
+		exit 1
+	fi
 	"$RUNTIME_MGR" install || exit 1
-else
+elif [ "$_ro_info" -eq 0 ]; then
+	if command -v agent_data_rw_mounted >/dev/null 2>&1 && ! agent_data_rw_mounted "$DATA_ROOT" "$PROC_MOUNTS"; then
+		echo "omp: $DATA_ROOT is not writable; refusing overlay fallback" >&2
+		exit 1
+	fi
 	"$RUNTIME_MGR" prepare >/dev/null 2>&1 || true
+fi
+
+# Recursion guard.
+_self="$(readlink -f "$0" 2>/dev/null || printf '%s' "$0")"
+_target="$(readlink -f "$OMP_BIN" 2>/dev/null || printf '%s' "$OMP_BIN")"
+if [ "$_self" = "$_target" ]; then
+	echo "omp: refusing recursive exec of $OMP_BIN" >&2
+	exit 1
+fi
+
+if command -v agent_load_hindsight_env >/dev/null 2>&1; then
+	agent_load_hindsight_env "$DATA_ROOT"
+fi
+
+# Unified per-agent HOME when enabled; keep /data/omp/versions runtime untouched.
+if command -v agent_unified_homes_enabled >/dev/null 2>&1 && 	agent_unified_homes_enabled "$DATA_ROOT" "${OMP_UNIFIED_HOME:-}"; then
+	_omp_home="$DATA_ROOT/agents/acp-mcpd/homes/omp"
+	if [ -z "${HOME:-}" ] || [ "${HOME:-}" = "/root" ]; then
+		export HOME="$_omp_home"
+	fi
+	if [ -z "${OMP_HOME:-}" ] || [ "$OMP_HOME" = "$DATA_ROOT/omp" ]; then
+		export OMP_HOME="$_omp_home/.omp"
+	fi
+	if [ -z "${XDG_CONFIG_HOME:-}" ] || [ "$XDG_CONFIG_HOME" = "$DATA_ROOT/config" ]; then
+		export XDG_CONFIG_HOME="$_omp_home/config"
+	fi
+	if [ -z "${XDG_CACHE_HOME:-}" ] || [ "$XDG_CACHE_HOME" = "$DATA_ROOT/cache" ]; then
+		export XDG_CACHE_HOME="$_omp_home/cache"
+	fi
+	if [ -z "${XDG_DATA_HOME:-}" ] || [ "$XDG_DATA_HOME" = "$DATA_ROOT/data" ]; then
+		export XDG_DATA_HOME="$_omp_home/data"
+	fi
+	if [ -z "${XDG_STATE_HOME:-}" ] || [ "$XDG_STATE_HOME" = "$DATA_ROOT/state" ]; then
+		export XDG_STATE_HOME="$_omp_home/state"
+	fi
+	if [ "$_ro_info" -eq 0 ]; then
+		mkdir -p "$OMP_HOME/agent" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" 2>/dev/null || true
+	fi
 fi
 
 exec "$OMP_BIN" "$@"
