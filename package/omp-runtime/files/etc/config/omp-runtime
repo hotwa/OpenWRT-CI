@@ -1,0 +1,8 @@
+config omp_runtime 'main'
+	option enabled '1'
+	option version 'v19.8.6'
+	option asset 'omp-linux-musl-arm64'
+	option sha256 '5cdf7ada1f740daa840b324d1bc2d4b81719ce5d02df8fbacbd612af64620c25'
+	option download_url 'https://github.com/can1357/oh-my-pi/releases/download/v19.8.6/omp-linux-musl-arm64'
+	option data_root '/data'
+	option magpie_base 'http://127.0.0.1:3425/v1'

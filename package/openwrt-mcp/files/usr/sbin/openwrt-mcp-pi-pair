@@ -1,0 +1,62 @@
+#!/bin/sh
+# Pair a per-device Pi client with OpenWrt-MCP and register it through Pi's
+# native mcp.json support (Pi >= 0.99.0 with builtin:mcp).  No static token is
+# embedded anywhere; a fresh per-device token is minted at pair time and is
+# never printed to logs.  Existing unrelated Pi MCP servers are preserved by
+# `pi mcp add`; nothing is written to Multica's task directories.
+set -eu
+
+HOME_DIR="${OPENWRT_MCP_HOME:-/data/agents/openwrt-mcp}"
+PI_AGENT_DIR="${PI_AGENT_DIR:-/data/pi/agent}"
+CLIENT="${OPENWRT_MCP_CLIENT:-pi}"
+URL="http://127.0.0.1:8730/mcp"
+CRED_DIR="$HOME_DIR/credentials"
+TOKEN_FILE="$CRED_DIR/${CLIENT}.token"
+
+[ "$(id -u)" = "0" ] || { echo "openwrt-mcp-pi-pair: must run as root" >&2; exit 1; }
+/usr/libexec/openwrt-mcp-prepare || { echo "openwrt-mcp-pi-pair: /data not ready" >&2; exit 1; }
+mkdir -p "$CRED_DIR" && chmod 0700 "$CRED_DIR"
+
+if [ ! -x /usr/bin/openwrt-mcp-ctl ]; then
+	echo "openwrt-mcp-pi-pair: /usr/bin/openwrt-mcp-ctl missing" >&2
+	exit 1
+fi
+if ! /usr/bin/openwrt-mcp-ctl clients 2>/dev/null | grep -qx "$CLIENT"; then
+	token="$(/usr/bin/openwrt-mcp-ctl pair "$CLIENT")" || { echo "openwrt-mcp-pi-pair: pairing failed" >&2; exit 1; }
+	tmp="$TOKEN_FILE.tmp.$$"
+	(umask 077; printf '%s\n' "$token" > "$tmp")
+	chmod 0600 "$tmp"
+	mv "$tmp" "$TOKEN_FILE"
+else
+	echo "openwrt-mcp-pi-pair: client '$CLIENT' already paired; re-run after 'unpair $CLIENT' to rotate token" >&2
+	token=""
+	[ -f "$TOKEN_FILE" ] && token="$(cat "$TOKEN_FILE")"
+fi
+
+if [ -n "$token" ] && command -v pi >/dev/null 2>&1; then
+	mkdir -p "$PI_AGENT_DIR"
+	chmod 0700 "$PI_AGENT_DIR"
+	# Pi CLI >=0.99.0: add/replace only our named server, preserving others.
+	if pi --agent-dir "$PI_AGENT_DIR" mcp add openwrt-mcp \
+		--url "$URL" \
+		--header "Authorization=Bearer $token" \
+		--exposure deferred \
+		--description "OpenWrt router MCP (loopback-only, least privilege)" >/dev/null 2>&1; then
+		chmod 0600 "$PI_AGENT_DIR/mcp.json" 2>/dev/null || true
+		echo "Paired '$CLIENT' and registered user-level Pi MCP server 'openwrt-mcp' in $PI_AGENT_DIR/mcp.json (mode 0600)."
+		exit 0
+	fi
+	echo "openwrt-mcp-pi-pair: persistent token saved at $TOKEN_FILE (0600); 'pi mcp add' failed, register manually:" >&2
+fi
+
+if [ -z "$token" ]; then
+	echo "Persistent token file: $TOKEN_FILE (0600). To authorize a fresh Pi, first unpair '$CLIENT'." >&1
+	exit 0
+fi
+cat >&1 <<EOF
+Persistent token saved at $TOKEN_FILE (mode 0600). Pi CLI was not found or failed;
+register manually from a root shell (do not paste the token into logs):
+  pi --agent-dir $PI_AGENT_DIR mcp add openwrt-mcp --url $URL \\
+     --header "Authorization=Bearer \$(cat $TOKEN_FILE)" --exposure deferred
+Then restart the Multica/Pi service so the new user-level mcp.json is loaded.
+EOF

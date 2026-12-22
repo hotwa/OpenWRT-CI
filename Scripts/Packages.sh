@@ -172,6 +172,17 @@ UPDATE_PACKAGE "qmodem" "FUjr/QModem" "main"
 UPDATE_PACKAGE "quickfile" "sbwml/luci-app-quickfile" "main"
 VIKING_PACKAGES_COMMIT=14e6823509029e90d8008bef14d2cc4ff663884f
 UPDATE_PACKAGE "viking" "VIKINGYFY/packages" "main" "" "luci-app-timewol luci-app-wolplus" "$VIKING_PACKAGES_COMMIT"
+# Patch every gecoosac LuCI package clone that can enter the image. The
+# VIKINGYFY/packages copy ships the ucode RPC plugin (under ./packages), while
+# the laipeng668 clone is retained for its package-name override.
+GECOOSAC_PATCH_SCRIPT="${GITHUB_WORKSPACE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}/Scripts/patch_gecoosac_rpcd.py"
+for GECOOSAC_DIR in ./luci-app-gecoosac ./packages/luci-app-gecoosac; do
+	[ -d "$GECOOSAC_DIR" ] || continue
+	python3 "$GECOOSAC_PATCH_SCRIPT" "$GECOOSAC_DIR" || {
+		echo "ERROR: failed to patch luci-app-gecoosac rpcd ucode plugin in $GECOOSAC_DIR." >&2
+		exit 1
+	}
+done
 
 # VIKINGYFY/homeproxy requires sing-box >= 1.14.0_alpha1, while the default
 # ImmortalWrt packages feed currently provides 1.12.x. Promote the reviewed

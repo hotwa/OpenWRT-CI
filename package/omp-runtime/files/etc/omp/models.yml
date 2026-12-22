@@ -1,0 +1,10 @@
+# Default oh-my-pi (omp) provider template pointing at local Magpie gateway.
+# Placeholder apiKey avoids storing any real provider secrets in firmware.
+providers:
+  magpie:
+    baseUrl: http://127.0.0.1:3425/v1
+    api: openai-completions
+    apiKey: local-no-key
+    models:
+      - id: group/automodel
+        name: Magpie Auto Model

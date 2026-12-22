@@ -1,0 +1,22 @@
+#!/bin/sh
+# Thin wrapper for oh-my-pi (omp). Never writes to /overlay when /data is
+# unmounted and never overrides global PI_CODING_AGENT_DIR (which belongs to pi).
+set -eu
+
+DATA_ROOT="${OMP_DATA_ROOT:-/data}"
+PROC_MOUNTS="${OMP_PROC_MOUNTS:-/proc/mounts}"
+RUNTIME_MGR="${OMP_RUNTIME_MGR:-/usr/sbin/omp-runtime}"
+OMP_BIN="$DATA_ROOT/omp/current/omp"
+
+awk -v target="$DATA_ROOT" '$2 == target && $1 ~ /^\/dev\// && $3 ~ /^(ext4|f2fs)$/ { found = 1 } END { exit !found }' "$PROC_MOUNTS" 2>/dev/null || {
+	echo "omp: $DATA_ROOT is not a mounted ext4/f2fs block device; refusing to run or write overlay" >&2
+	exit 1
+}
+
+if [ ! -x "$OMP_BIN" ]; then
+	"$RUNTIME_MGR" install || exit 1
+else
+	"$RUNTIME_MGR" prepare >/dev/null 2>&1 || true
+fi
+
+exec "$OMP_BIN" "$@"

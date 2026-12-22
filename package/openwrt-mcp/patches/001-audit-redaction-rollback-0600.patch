@@ -1,0 +1,119 @@
+diff --git a/audit.go b/audit.go
+index 83fa434..43b3577 100644
+--- a/audit.go
++++ b/audit.go
+@@ -19,6 +19,9 @@ var secretKeySubstrings = []string{
+ 	"password", "passwd", "secret", "token", "credential",
+ 	"apikey", "api_key", "privatekey", "private_key", "passphrase",
+ 	"psk", "wgkey", "encryption_key",
++	// MFA/TOTP verification codes are short-lived credentials and must never
++	// be written to the persistent audit log.
++	"code",
+ }
+ 
+ const redacted = "<redacted>"
+@@ -30,9 +33,16 @@ func redact(v any) any {
+ 		for k, val := range t {
+ 			if isSecretKey(k) {
+ 				out[k] = redacted
+-			} else {
+-				out[k] = redact(val)
++				continue
+ 			}
++			// uci_apply carries the value under a generic "value" key. The
++			// sensitivity is determined by the sibling "option" name, e.g.
++			// {"option":"password","value":"..."}.
++			if strings.EqualFold(k, "value") && isSensitiveUCIValue(t) {
++				out[k] = redacted
++				continue
++			}
++			out[k] = redact(val)
+ 		}
+ 		return out
+ 	case []any:
+@@ -46,6 +56,19 @@ func redact(v any) any {
+ 	}
+ }
+ 
++func isSensitiveUCIValue(m map[string]any) bool {
++	opt, _ := m["option"].(string)
++	if opt == "" {
++		return false
++	}
++	lopt := strings.ToLower(opt)
++	if isSecretKey(opt) {
++		return true
++	}
++	// UCI uses the bare option name "key" for Wi-Fi and WireGuard secrets.
++	return lopt == "key" || strings.HasSuffix(lopt, "_key")
++}
++
+ func isSecretKey(k string) bool {
+ 	lk := strings.ToLower(k)
+ 	for _, s := range secretKeySubstrings {
+diff --git a/audit_test.go b/audit_test.go
+index 47abc7c..f37df68 100644
+--- a/audit_test.go
++++ b/audit_test.go
+@@ -51,6 +51,31 @@ func TestRedaction(t *testing.T) {
+ 	}
+ }
+ 
++func TestRedactionCoversMFACodeAndUCIValue(t *testing.T) {
++	// mfa_unlock carries the TOTP in a field named "code".
++	out, _ := json.Marshal(redact(map[string]any{"code": "123456"}))
++	if strings.Contains(string(out), "123456") {
++		t.Fatalf("MFA code leaked into audit record: %s", out)
++	}
++	// uci_apply carries sensitive values under a generic "value" key; only
++	// secret-looking option names should be redacted, normal values kept.
++	in := map[string]any{
++		"changes": []any{
++			map[string]any{"config": "network", "section": "wan", "option": "password", "value": "hunter2"},
++			map[string]any{"config": "wireless", "section": "default_radio0", "option": "key", "value": "s3cr3t"},
++			map[string]any{"config": "network", "section": "lan", "option": "proto", "value": "static"},
++		},
++	}
++	out, _ = json.Marshal(redact(in))
++	s := string(out)
++	if strings.Contains(s, "hunter2") || strings.Contains(s, "s3cr3t") {
++		t.Fatalf("UCI secret leaked into audit record: %s", s)
++	}
++	if !strings.Contains(s, "static") {
++		t.Fatalf("non-secret UCI value was redacted: %s", s)
++	}
++}
++
+ func TestAuditWritesJSONLAndRedacts(t *testing.T) {
+ 	p := filepath.Join(t.TempDir(), "audit.jsonl")
+ 	a := NewAuditor(p, 16)
+diff --git a/server.go b/server.go
+index 587d204..94a24fb 100644
+--- a/server.go
++++ b/server.go
+@@ -309,8 +309,25 @@ func (s *Server) uciApply(ctx context.Context, in uciApplyIn) (string, string, e
+ 
+ 	token := randToken()
+ 	snapshot := path.Join(os.TempDir(), "openwrt-mcp-rollback-"+token+".tar.gz")
++	// Create the snapshot with mode 0600 before tar opens it. tar will truncate
++	// and write the existing path without changing its permissions, so the
++	// snapshot (which contains UCI credentials) is never group/world readable.
++	sf, err := os.OpenFile(snapshot, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
++	if err != nil {
++		return "", "", fmt.Errorf("snapshot init failed: %w", err)
++	}
++	if err := sf.Chmod(0o600); err != nil {
++		_ = sf.Close()
++		_ = os.Remove(snapshot)
++		return "", "", fmt.Errorf("snapshot chmod failed: %w", err)
++	}
++	if err := sf.Close(); err != nil {
++		_ = os.Remove(snapshot)
++		return "", "", fmt.Errorf("snapshot close failed: %w", err)
++	}
+ 	if out, err := run(ctx, defaultCmdTimeout,
+ 		append([]string{"tar", "-czf", snapshot, "-C", "/etc/config"}, names...)...); err != nil {
++		_ = os.Remove(snapshot)
+ 		return "", "", fmt.Errorf("snapshot failed: %w\n%s", err, out)
+ 	}
+ 

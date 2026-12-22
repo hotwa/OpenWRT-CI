@@ -1,0 +1,182 @@
+#!/bin/sh
+# Device-side manager for the pinned oh-my-pi (omp) single binary.
+# Mirrors opencode-runtime:
+#  - refuses any write when /data is not a mounted ext4/f2fs block device
+#  - stale PID lock reclamation on SIGKILL leftovers
+#  - resumable download (.omp.part with curl -C -) for the ~306 MiB musl binary
+#  - verifies pinned SHA-256 before atomic activation under /data/omp/current
+#  - maintains /root/.omp -> /data/omp without overwriting a real directory
+#  - seeds /data/omp/agent/models.yml once; never overwrites user config
+set -eu
+
+DATA_ROOT="${OMP_DATA_ROOT:-/data}"
+PROC_MOUNTS="${OMP_PROC_MOUNTS:-/proc/mounts}"
+ROOT_HOME="${OMP_ROOT_HOME:-/root}"
+SEED_MODELS="${OMP_SEED_MODELS:-/etc/omp/models.yml}"
+OMP_VERSION="${OMP_VERSION:-}"
+OMP_SHA256="${OMP_SHA256:-}"
+OMP_URL="${OMP_DOWNLOAD_URL:-}"
+LOCK_DIR="${OMP_LOCK_DIR:-/var/run/omp-runtime-install.lock}"
+CURL_BIN="${OMP_CURL_BIN:-curl}"
+MAX_RETRIES="${OMP_BOOT_RETRIES:-3}"
+RETRY_DELAY="${OMP_BOOT_RETRY_DELAY:-15}"
+
+cfg() {
+	key="$1"; def="$2"; val=""
+	if command -v uci >/dev/null 2>&1; then
+		val="$(uci -q get "omp-runtime.main.$key" 2>/dev/null || true)"
+	fi
+	[ -n "$val" ] || val="$def"
+	printf '%s' "$val"
+}
+
+[ -n "$OMP_VERSION" ] || OMP_VERSION="$(cfg version 'v19.8.6')"
+[ -n "$OMP_SHA256" ] || OMP_SHA256="$(cfg sha256 '5cdf7ada1f740daa840b324d1bc2d4b81719ce5d02df8fbacbd612af64620c25')"
+[ -n "$OMP_URL" ] || OMP_URL="$(cfg download_url 'https://github.com/can1357/oh-my-pi/releases/download/v19.8.6/omp-linux-musl-arm64')"
+ENABLED="${OMP_ENABLED:-$(cfg enabled '1')}"
+
+OMP_HOME="$DATA_ROOT/omp"
+VERSIONS_DIR="$OMP_HOME/versions"
+CURRENT_LINK="$OMP_HOME/current"
+AGENT_DIR="$OMP_HOME/agent"
+
+log() { logger -t omp-runtime "$*" 2>/dev/null || true; echo "omp-runtime: $*" >&2; }
+
+data_mounted() {
+	awk -v target="$DATA_ROOT" '$2 == target && $1 ~ /^\/dev\// && $3 ~ /^(ext4|f2fs)$/ { found = 1 } END { exit !found }' "$PROC_MOUNTS" 2>/dev/null
+}
+
+prepare_dirs_and_links() {
+	data_mounted || { log "refusing to touch $DATA_ROOT: not a mounted ext4/f2fs block device"; return 1; }
+	[ ! -L "$OMP_HOME" ] || { log "refusing symlinked OMP_HOME: $OMP_HOME"; return 1; }
+	mkdir -p "$VERSIONS_DIR" "$AGENT_DIR" "$AGENT_DIR/sessions" "$OMP_HOME/cache" "$OMP_HOME/state"
+	chmod 0700 "$OMP_HOME" "$AGENT_DIR" "$AGENT_DIR/sessions" 2>/dev/null || true
+
+	if [ ! -e "$AGENT_DIR/models.yml" ] && [ -f "$SEED_MODELS" ]; then
+		tmp="$AGENT_DIR/models.yml.tmp.$$"
+		(umask 077; cp "$SEED_MODELS" "$tmp")
+		chmod 0600 "$tmp"
+		mv "$tmp" "$AGENT_DIR/models.yml"
+		log "seeded default Magpie models.yml at $AGENT_DIR/models.yml"
+	fi
+
+	if [ -n "$ROOT_HOME" ]; then
+		mkdir -p "$ROOT_HOME" 2>/dev/null || true
+		link="$ROOT_HOME/.omp"
+		if [ ! -e "$link" ] || [ -L "$link" ]; then
+			[ "$(readlink "$link" 2>/dev/null || true)" = "$OMP_HOME" ] || ln -sfn "$OMP_HOME" "$link" 2>/dev/null || true
+		else
+			log "warning: $link exists and is not a symlink; preserving it"
+		fi
+	fi
+}
+
+sha256_file() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | awk '{print $1}'
+	else
+		openssl dgst -sha256 "$1" | awk '{print $NF}'
+	fi
+}
+
+acquire_lock() {
+	mkdir -p "${LOCK_DIR%/*}"
+	if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+		if [ -f "$LOCK_DIR/pid" ]; then
+			old_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+			case "$old_pid" in
+				''|*[!0-9]*)
+					log "reclaiming corrupted omp-runtime lock"
+					rm -rf "$LOCK_DIR" 2>/dev/null || true
+					mkdir "$LOCK_DIR" 2>/dev/null || { log "another omp-runtime install is already running"; return 1; }
+					;;
+				*)
+					if ! kill -0 "$old_pid" 2>/dev/null; then
+						log "reclaiming stale omp-runtime lock (dead pid $old_pid)"
+						rm -rf "$LOCK_DIR" 2>/dev/null || true
+						mkdir "$LOCK_DIR" 2>/dev/null || { log "another omp-runtime install is already running"; return 1; }
+					else
+						log "another omp-runtime install is already running (pid $old_pid)"
+						return 1
+					fi
+					;;
+			esac
+		else
+			log "another omp-runtime install is already running"
+			return 1
+		fi
+	fi
+	printf '%s\n' "$$" > "$LOCK_DIR/pid"
+	trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM
+}
+
+install_once() {
+	[ "$ENABLED" = "1" ] || { log "omp-runtime disabled by UCI"; return 0; }
+	prepare_dirs_and_links || return 1
+
+	target_dir="$VERSIONS_DIR/$OMP_VERSION"
+	target_bin="$target_dir/omp"
+	if [ -x "$target_bin" ]; then
+		if [ "$(sha256_file "$target_bin")" = "$OMP_SHA256" ]; then
+			ln -sfn "$target_dir" "$CURRENT_LINK.tmp.$$"
+			mv -Tf "$CURRENT_LINK.tmp.$$" "$CURRENT_LINK" 2>/dev/null || { rm -rf "$CURRENT_LINK"; mv "$CURRENT_LINK.tmp.$$" "$CURRENT_LINK"; }
+			return 0
+		fi
+		log "existing $target_bin hash mismatch; re-downloading"
+	fi
+
+	acquire_lock || return 1
+
+	mkdir -p "$target_dir"
+	tmp_bin="$target_dir/.omp.part"
+	[ ! -L "$tmp_bin" ] || { rm -f "$tmp_bin"; log "removed unexpected symlink at $tmp_bin"; }
+	log "downloading omp $OMP_VERSION from $OMP_URL (resumable)"
+	"$CURL_BIN" -fL -C - --connect-timeout 15 --retry 2 -o "$tmp_bin" "$OMP_URL" || {
+		log "download failed for $OMP_URL (partial file kept for resume)"
+		return 1
+	}
+	got_hash="$(sha256_file "$tmp_bin")"
+	if [ "$got_hash" != "$OMP_SHA256" ]; then
+		rm -f "$tmp_bin"
+		log "SHA-256 mismatch (expected $OMP_SHA256, got $got_hash); removed partial file and refusing to install"
+		return 1
+	fi
+	chmod 0755 "$tmp_bin"
+	mv "$tmp_bin" "$target_bin"
+	ln -sfn "$target_dir" "$CURRENT_LINK.tmp.$$"
+	mv -Tf "$CURRENT_LINK.tmp.$$" "$CURRENT_LINK" 2>/dev/null || { rm -rf "$CURRENT_LINK"; mv "$CURRENT_LINK.tmp.$$" "$CURRENT_LINK"; }
+	log "installed omp $OMP_VERSION at $CURRENT_LINK/omp"
+}
+
+cmd="${1:-status}"
+case "$cmd" in
+	prepare)
+		prepare_dirs_and_links
+		;;
+	install)
+		install_once
+		;;
+	boot-install)
+		[ "$ENABLED" = "1" ] || exit 0
+		prepare_dirs_and_links || exit 0
+		attempt=1
+		while [ "$attempt" -le "$MAX_RETRIES" ]; do
+			if install_once; then exit 0; fi
+			attempt=$((attempt + 1))
+			[ "$attempt" -le "$MAX_RETRIES" ] && sleep "$RETRY_DELAY"
+		done
+		log "boot-install reached retry limit ($MAX_RETRIES); run 'omp' later to retry"
+		exit 0
+		;;
+	status)
+		if [ -x "$CURRENT_LINK/omp" ]; then
+			echo "omp-runtime: installed ($OMP_VERSION) -> $(readlink "$CURRENT_LINK" 2>/dev/null || true)"
+		else
+			echo "omp-runtime: not installed (pinned $OMP_VERSION)"
+		fi
+		;;
+	*)
+		echo "Usage: omp-runtime {prepare|install|boot-install|status}" >&2
+		exit 2
+		;;
+esac

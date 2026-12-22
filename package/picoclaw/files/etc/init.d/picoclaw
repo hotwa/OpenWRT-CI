@@ -1,0 +1,131 @@
+#!/bin/sh /etc/rc.common
+
+# containerd-test (START=95) starts containerd, whose restart policy restores
+# restart:always containers such as Magpie before this service (START=99).
+# picoclaw-magpie-sync performs a bounded nerdctl/HTTP wait and is fail-closed.
+START=99
+STOP=10
+USE_PROCD=1
+
+CONFIG="picoclaw"
+SECTION="main"
+
+cfg() {
+	local value
+	value="$(uci -q get "$CONFIG.$SECTION.$1" 2>/dev/null || true)"
+	[ -n "$value" ] || value="$2"
+	printf '%s' "$value"
+}
+
+log() { logger -t picoclaw "$*" 2>/dev/null || true; }
+
+wait_data_ready() {
+	local waited=0
+	while [ "$waited" -lt 30 ]; do
+		awk -v target="/data" '$2 == target && $1 ~ /^\/dev\// && $3 ~ /^(ext4|f2fs)$/ { found = 1 } END { exit !found }' /proc/mounts 2>/dev/null && return 0
+		sleep 2
+		waited=$((waited + 2))
+	done
+	return 1
+}
+
+start_service() {
+	local home conf host port model has_provider auto_sync magpie_url
+	local magpie_container magpie_wait magpie_default
+	home="$(cfg home '/data/agents/picoclaw')"
+	conf="$(cfg config "$home/config/config.json")"
+	host="$(cfg gateway_host '127.0.0.1')"
+	port="$(cfg gateway_port '18790')"
+	auto_sync="$(cfg auto_magpie_sync '1')"
+	magpie_url="$(cfg magpie_url 'http://127.0.0.1:3425/v1')"
+	magpie_container="$(cfg magpie_container 'magpie')"
+	magpie_wait="$(cfg magpie_wait_seconds '30')"
+	magpie_default="$(cfg magpie_default_model 'auto-server')"
+
+	case "$magpie_wait" in ''|*[!0-9]*) magpie_wait=30 ;; esac
+	[ -n "$magpie_default" ] || magpie_default="auto-server"
+
+	case "$host" in
+		127.0.0.1|localhost) host="127.0.0.1" ;;
+		*) log "refusing non-loopback gateway_host '$host'; forcing 127.0.0.1"; host="127.0.0.1" ;;
+	esac
+	case "$port" in ''|*[!0-9]*) port="18790" ;; esac
+
+	PICOCLAW_HOME="$home" PICOCLAW_CONFIG="$conf" /usr/libexec/picoclaw-prepare || {
+		log "data partition unavailable; service not started"
+		return 0
+	}
+
+	if [ "$auto_sync" = "1" ]; then
+		if [ ! -x /usr/libexec/picoclaw-magpie-sync ]; then
+			log "auto_magpie_sync=1 but /usr/libexec/picoclaw-magpie-sync is missing; fail-closed (not starting)"
+			return 0
+		fi
+		# Fail-closed: if nerdctl cannot identify the Magpie container, or the
+		# container's /v1/models yields no usable model ID/config refresh, do
+		# not start PicoClaw with a stale or empty provider.
+		if ! PICOCLAW_HOME="$home" PICOCLAW_CONFIG="$conf" \
+			PICOCLAW_MAGPIE_URL="$magpie_url" \
+			PICOCLAW_MAGPIE_CONTAINER="$magpie_container" \
+			PICOCLAW_MAGPIE_WAIT_SECONDS="$magpie_wait" \
+			PICOCLAW_MAGPIE_DEFAULT_MODEL="$magpie_default" \
+			/usr/libexec/picoclaw-magpie-sync; then
+			log "Magpie container/model sync failed; fail-closed (not starting)"
+			return 0
+		fi
+	fi
+
+	# Handle clean-/data first boot where openwrt-mcp (START=95) ran before
+	# picoclaw-prepare created config.json. Bounded wait keeps boot responsive.
+	if [ -x /usr/libexec/openwrt-mcp-bootstrap ]; then
+		OPENWRT_MCP_PICOCLAW_CONF="$conf" \
+		OPENWRT_MCP_RESTART_PICOCLAW=0 \
+		OPENWRT_MCP_HEALTH_WAIT=10 \
+			/usr/libexec/openwrt-mcp-bootstrap >/dev/null 2>&1 || true
+	fi
+
+	[ -f "$conf" ] || { log "no config at $conf; fail-closed (not starting)"; return 0; }
+	[ ! -L "$conf" ] || { log "refusing symlinked config: $conf"; return 0; }
+
+	model="$(jsonfilter -i "$conf" -e '@.agents.defaults.model_name' 2>/dev/null || true)"
+	has_provider="$(jsonfilter -i "$conf" -e '@.model_list[0].model_name' 2>/dev/null || true)"
+	if [ -z "$model" ] || [ -z "$has_provider" ]; then
+		log "no default model or provider configured in $conf; fail-closed (not starting)"
+		return 0
+	fi
+
+	procd_open_instance gateway
+	procd_set_param command /usr/bin/picoclaw gateway --host "$host"
+	procd_set_param user picoclaw
+	procd_set_param group picoclaw
+	procd_set_param chdir "$home"
+	procd_set_param env HOME="$home" PICOCLAW_HOME="$home" PICOCLAW_CONFIG="$conf" \
+		PICOCLAW_GATEWAY_HOST="$host" TMPDIR="$home/run"
+	procd_set_param limits core="0" nofile="1024 1024" nproc="64 64"
+	procd_set_param respawn 3600 30 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+
+	procd_open_instance chat_worker
+	procd_set_param command /usr/libexec/picoclaw-chat-worker
+	procd_set_param user picoclaw
+	procd_set_param group picoclaw
+	procd_set_param chdir "$home"
+	procd_set_param env HOME="$home" PICOCLAW_HOME="$home" PICOCLAW_CONFIG="$conf" \
+		PICOCLAW_CHAT_SPOOL="$home/state/chat" TMPDIR="$home/run"
+	procd_set_param limits core="0" nofile="1024 1024" nproc="64 64"
+	procd_set_param respawn 3600 10 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger "$CONFIG"
+}
+
+reload_service() {
+	wait_data_ready || true
+	restart
+}

@@ -1,6 +1,7 @@
 'use strict';
 const assert = require('node:assert/strict');
-const {wifiProfiles, makeTemplate, matches, reconcile, mac, inLAN, discoverAPs, parseJSON} = require('../files/usr/libexec/gecoosac-auto.js');
+const {wifiProfiles, makeTemplate, matches, reconcile, mac, inLAN, discoverAPs, parseJSON,
+  mergeProfileSeed, chooseConfigSync} = require('../files/usr/libexec/gecoosac-auto.js');
 const preset = {fallback_ssid: 'Fixture AP', fallback_key: 'fixture-pass'};
 const base = {tempid: 'default', name: 'default', enable: 'no', reference: 0,
   roamtrigger: '-100',
@@ -15,6 +16,27 @@ async function tests() {
   assert.equal(mac('not-a-mac'), '');
   assert.throws(() => parseJSON('{"key":"fixture-secret"', 'profile'),
     error => error.message === 'profile is invalid JSON');
+  const seeded = mergeProfileSeed({fallback_key: 'seed-pass', auto_adopt: true}, null);
+  assert.equal(seeded.updated, true);
+  assert.equal(seeded.profile.fallback_key, 'seed-pass');
+  const local = {fallback_key: 'local-pass', auto_adopt: false};
+  assert.deepEqual(mergeProfileSeed({fallback_key: 'seed-pass', auto_adopt: true}, local),
+    {profile: local, updated: false}, '/data profile must win over firmware defaults');
+  assert.deepEqual(mergeProfileSeed({fallback_key: 'seed-pass', auto_adopt: true},
+    {fallback_key: '', targets: []}), {profile: {fallback_key: 'seed-pass', auto_adopt: true, targets: []}, updated: true});
+  assert.equal(chooseConfigSync('live', null, 'rom').saved, 'live');
+  assert.deepEqual(chooseConfigSync(null, null, 'rom'), {live: 'rom', saved: 'rom'});
+  assert.equal(chooseConfigSync(null, 'saved', 'rom').live, 'saved');
+  assert.deepEqual(chooseConfigSync('rom', 'saved', 'rom'), {live: 'saved', saved: null},
+    'fresh firmware default after sysupgrade -n must not overwrite /data config');
+  assert.deepEqual(chooseConfigSync('fresh-default', 'saved', 'rom',
+    {firstRun: true, liveAfterBoot: true}), {live: 'saved', saved: null},
+    'first boot after sysupgrade -n must restore /data config over uci-defaults changes');
+  assert.deepEqual(chooseConfigSync('pre-reboot-edit', 'saved', 'rom',
+    {firstRun: true, liveAfterBoot: false}), {live: null, saved: 'pre-reboot-edit'},
+    'a live edit carried across a normal reboot must be preserved');
+  assert.deepEqual(chooseConfigSync('edited', 'saved', 'rom'), {live: null, saved: 'edited'});
+  assert.deepEqual(chooseConfigSync('saved', 'saved', 'rom'), {live: null, saved: null});
   const fallback = wifiProfiles({}, {}, preset);
   assert.equal(fallback.source, 'preset');
   assert.deepEqual(fallback.entries[0].bands, ['2g', '5g']);

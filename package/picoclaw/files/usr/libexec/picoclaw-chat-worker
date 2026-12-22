@@ -1,0 +1,91 @@
+#!/bin/sh
+# Controlled, unprivileged chat helper.  LuCI (root) never invokes
+# `picoclaw agent` through a shell: it atomically drops a request file into a
+# 0700 spool directory, and this procd-managed worker (running as the picoclaw
+# account) executes the agent command and writes the response.
+set -u
+
+HOME_DIR="${PICOCLAW_HOME:-/data/agents/picoclaw}"
+CONF_FILE="${PICOCLAW_CONFIG:-$HOME_DIR/config/config.json}"
+SPOOL="${PICOCLAW_CHAT_SPOOL:-$HOME_DIR/state/chat}"
+BIN="${PICOCLAW_BIN:-/usr/bin/picoclaw}"
+TIMEOUT_SECS="${PICOCLAW_CHAT_TIMEOUT:-120}"
+MAX_MSG_BYTES="${PICOCLAW_CHAT_MAX_BYTES:-16384}"
+ONCE=0
+[ "${1:-}" = "--once" ] && ONCE=1
+
+umask 077
+mkdir -p "$SPOOL" 2>/dev/null || exit 1
+chmod 0700 "$SPOOL" 2>/dev/null || true
+
+prune() {
+	find "$SPOOL" -type f \( -name 'result_*' -o -name 'status_*' -o -name 'run_*' \) -mtime +1 -exec rm -f {} + 2>/dev/null || true
+}
+
+run_with_timeout() {
+	local out_file="$1"
+	local msg_text="$2"
+	if command -v timeout >/dev/null 2>&1; then
+		timeout "$TIMEOUT_SECS" env HOME="$HOME_DIR" PICOCLAW_HOME="$HOME_DIR" PICOCLAW_CONFIG="$CONF_FILE" \
+			"$BIN" agent --message "$msg_text" > "$out_file" 2>&1
+		return $?
+	fi
+	env HOME="$HOME_DIR" PICOCLAW_HOME="$HOME_DIR" PICOCLAW_CONFIG="$CONF_FILE" \
+		"$BIN" agent --message "$msg_text" > "$out_file" 2>&1 &
+	local cmd_pid=$!
+	(
+		sleep "$TIMEOUT_SECS"
+		kill -TERM "$cmd_pid" 2>/dev/null || true
+		sleep 2
+		kill -KILL "$cmd_pid" 2>/dev/null || true
+	) >/dev/null 2>&1 &
+	local wd_pid=$!
+	wait "$cmd_pid"
+	local rc=$?
+	kill "$wd_pid" 2>/dev/null || true
+	wait "$wd_pid" 2>/dev/null || true
+	return "$rc"
+}
+
+process_once() {
+	local req id run msg out rc
+	for req in "$SPOOL"/req_*.msg; do
+		[ -f "$req" ] && [ ! -L "$req" ] || continue
+		id="${req##*/req_}"
+		id="${id%.msg}"
+		case "$id" in
+			''|*[!0-9A-Za-z_]*) rm -f "$req"; continue ;;
+		esac
+		run="$SPOOL/run_$id.msg"
+		mv "$req" "$run" 2>/dev/null || continue
+
+		msg="$(head -c "$MAX_MSG_BYTES" "$run" 2>/dev/null || true)"
+		printf 'running' > "$SPOOL/status_$id.tmp" && mv "$SPOOL/status_$id.tmp" "$SPOOL/status_$id"
+		out="$SPOOL/result_$id.tmp"
+		run_with_timeout "$out" "$msg"
+		rc=$?
+		chmod 0600 "$out" 2>/dev/null || true
+		mv "$out" "$SPOOL/result_$id" 2>/dev/null || true
+		if [ "$rc" -eq 0 ]; then
+			printf 'done' > "$SPOOL/status_$id.tmp"
+		else
+			printf 'error' > "$SPOOL/status_$id.tmp"
+		fi
+		chmod 0600 "$SPOOL/status_$id.tmp" 2>/dev/null || true
+		mv "$SPOOL/status_$id.tmp" "$SPOOL/status_$id" 2>/dev/null || true
+		rm -f "$run"
+	done
+}
+
+if [ "$ONCE" -eq 1 ]; then
+	process_once
+	exit 0
+fi
+
+ticks=0
+while :; do
+	process_once
+	ticks=$((ticks + 1))
+	if [ $((ticks % 60)) -eq 0 ]; then prune; fi
+	sleep 1
+done

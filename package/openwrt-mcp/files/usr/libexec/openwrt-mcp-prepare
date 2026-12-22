@@ -1,0 +1,73 @@
+#!/bin/sh
+# Idempotent provisioning for openwrt-mcp.  Never writes under an unmounted
+# /data.  Creates a dedicated account for administrative ownership and a
+# loopback-only, zero-policy, zero-token default configuration.
+set -eu
+
+DATA_ROOT="${OPENWRT_MCP_DATA_ROOT:-/data}"
+PROC_MOUNTS="${OPENWRT_MCP_PROC_MOUNTS:-/proc/mounts}"
+ETC_DIR="${OPENWRT_MCP_ETC_DIR:-/etc}"
+MOUNT_WAIT="${OPENWRT_MCP_MOUNT_WAIT:-30}"
+HOME_DIR="${OPENWRT_MCP_HOME:-$DATA_ROOT/agents/openwrt-mcp}"
+CONFIG_FILE="${OPENWRT_MCP_CONFIG:-$HOME_DIR/config/openwrt-mcp}"
+SEED_CONFIG="${OPENWRT_MCP_SEED_CONFIG:-/etc/config/openwrt-mcp}"
+MODE="${1:-full}"
+
+log() { logger -t openwrt-mcp-prepare "$*" 2>/dev/null || true; echo "openwrt-mcp-prepare: $*" >&2; }
+
+data_mounted() {
+	awk -v target="$DATA_ROOT" '$2 == target && $1 ~ /^\/dev\// && $3 ~ /^(ext4|f2fs)$/ { found = 1 } END { exit !found }' "$PROC_MOUNTS" 2>/dev/null
+}
+
+ensure_account() {
+	mkdir -p "$ETC_DIR"
+	[ -f "$ETC_DIR/group" ] || : > "$ETC_DIR/group"
+	[ -f "$ETC_DIR/passwd" ] || : > "$ETC_DIR/passwd"
+	grep -q '^openwrt-mcp:' "$ETC_DIR/group" 2>/dev/null || printf 'openwrt-mcp:x:65531:\n' >> "$ETC_DIR/group"
+	grep -q '^openwrt-mcp:' "$ETC_DIR/passwd" 2>/dev/null || printf 'openwrt-mcp:x:65531:65531:openwrt-mcp:/data/agents/openwrt-mcp:/bin/false\n' >> "$ETC_DIR/passwd"
+}
+
+ensure_account
+[ "$MODE" = "--account-only" ] && exit 0
+
+waited=0
+while ! data_mounted; do
+	[ "$waited" -ge "$MOUNT_WAIT" ] && {
+		log "refusing to initialize: $DATA_ROOT is not a mounted ext4/f2fs block device"
+		exit 1
+	}
+	sleep 2
+	waited=$((waited + 2))
+done
+
+AGENTS_PARENT="${HOME_DIR%/*}"
+[ -n "$AGENTS_PARENT" ] || AGENTS_PARENT="$DATA_ROOT/agents"
+parent_existed=0
+[ -e "$AGENTS_PARENT" ] && parent_existed=1
+[ ! -L "$AGENTS_PARENT" ] || { log "refusing symlinked agents parent: $AGENTS_PARENT"; exit 1; }
+mkdir -p "$AGENTS_PARENT" "$HOME_DIR" || exit 1
+[ ! -L "$HOME_DIR" ] || { log "refusing symlinked home: $HOME_DIR"; exit 1; }
+if [ "$parent_existed" -eq 0 ]; then
+	chmod 0711 "$AGENTS_PARENT" 2>/dev/null || true
+elif [ -d "$AGENTS_PARENT" ]; then
+	chmod a+x "$AGENTS_PARENT" 2>/dev/null || true
+fi
+
+for rel in "" config state state/pending audit logs credentials; do
+	dir="$HOME_DIR${rel:+/$rel}"
+	mkdir -p "$dir" || exit 1
+	[ -d "$dir" ] && [ ! -L "$dir" ] || { log "refusing symlinked directory: $dir"; exit 1; }
+	chmod 0700 "$dir" || exit 1
+done
+
+mkdir -p "${CONFIG_FILE%/*}" || exit 1
+if [ ! -e "$CONFIG_FILE" ]; then
+	[ -f "$SEED_CONFIG" ] || { log "missing seed config $SEED_CONFIG"; exit 1; }
+	tmp="$CONFIG_FILE.tmp.$$"
+	umask 077
+	cp "$SEED_CONFIG" "$tmp"
+	chmod 0600 "$tmp"
+	mv "$tmp" "$CONFIG_FILE"
+fi
+chmod 0600 "$CONFIG_FILE" 2>/dev/null || true
+exit 0

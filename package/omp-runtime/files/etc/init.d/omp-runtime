@@ -1,0 +1,21 @@
+#!/bin/sh /etc/rc.common
+
+USE_PROCD=1
+START=93
+STOP=10
+
+start_service() {
+	enabled="$(uci -q get omp-runtime.main.enabled 2>/dev/null || echo 1)"
+	[ "$enabled" = "1" ] || {
+		logger -t omp-runtime "omp-runtime disabled in UCI"
+		return 0
+	}
+	if [ -x /usr/sbin/omp-runtime ]; then
+		( /usr/sbin/omp-runtime boot-install >/tmp/omp-runtime-install.log 2>&1 ) &
+		logger -t omp-runtime "bounded boot install worker started in background"
+	fi
+}
+
+reload_service() {
+	start
+}

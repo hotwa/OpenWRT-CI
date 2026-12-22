@@ -10,8 +10,14 @@ const {once} = require('node:events');
 
 const BOARDS = new Set(['jdcloud,re-cs-07', 'jdcloud,re-ss-01', 'jdcloud,re-cs-02']);
 const PROFILE = '/etc/gecoosac-auto/profile.json';
+const ROM_PROFILE = '/rom/etc/gecoosac-auto/profile.json';
 const DATA = '/data/gecoosac-auto';
 const DB = '/etc/gecoosac';
+const CONFIG = '/etc/config/gecoosac';
+const ROM_CONFIG = '/rom/etc/config/gecoosac';
+const SAVED_CONFIG = `${DATA}/gecoosac.config`;
+const CONFIG_SYNC_BOOT = `${DATA}/config-sync.boot`;
+const BOOT_ID = '/proc/sys/kernel/random/boot_id';
 const STATUS = '/var/run/gecoosac-auto.status.json';
 const LOCK = '/var/run/gecoosac-auto.lock';
 const NAME = 'OpenWrt-CI managed AP';
@@ -26,11 +32,21 @@ function uci(key) { return run('uci', ['-q', 'get', key], true); }
 function parseJSON(text, label) {
   try { return JSON.parse(text); } catch { throw new Error(`${label} is invalid JSON`); }
 }
-function writePrivate(file, value) {
+function readTextIfExists(file) {
+  try { return fs.readFileSync(file, 'utf8'); } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+function writeAtomicText(file, text, mode = 0o600) {
   fs.mkdirSync(require('node:path').dirname(file), {recursive: true, mode: 0o700});
   const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, {mode: 0o600});
+  fs.writeFileSync(tmp, text, {mode});
+  fs.chmodSync(tmp, mode);
   fs.renameSync(tmp, file);
+}
+function writePrivate(file, value) {
+  writeAtomicText(file, `${JSON.stringify(value, null, 2)}\n`, 0o600);
 }
 function mac(value) {
   const normalized = String(value || '').toLowerCase().replace(/[:-]/g, '');
@@ -224,26 +240,92 @@ function dataMounted() {
     return f[1] === '/data' && ['ext4', 'f2fs', 'btrfs', 'xfs'].includes(f[2]) && f[3].split(',').includes('rw');
   });
 }
-function loadProfile() {
-  const baked = parseJSON(fs.readFileSync(PROFILE, 'utf8'), 'firmware AP profile');
-  if (!dataMounted()) throw new Error('persistent /data is not ready; waiting');
-  fs.mkdirSync(DATA, {recursive: true, mode: 0o700});
-  fs.chmodSync(DATA, 0o700);
-  const saved = `${DATA}/profile.json`;
-  if (!fs.existsSync(saved)) writePrivate(saved, baked);
-  const profile = parseJSON(fs.readFileSync(saved, 'utf8'), 'persistent AP profile');
+function mergeProfileSeed(baked, saved) {
+  if (saved === null) return {profile: structuredClone(baked), updated: true};
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+    throw new Error('persistent AP profile is invalid');
+  }
+  // Firmware is the seed; the /data copy is authoritative. Only fill
+  // previously-unset schema fields so an upgrade cannot overwrite local values.
+  const profile = structuredClone(saved);
   let updated = false;
-  // A new private image can provision an initially unconfigured data profile.
   if (!profile.fallback_key && baked.fallback_key) {
     profile.fallback_key = baked.fallback_key;
     updated = true;
   }
-  // Upgrade the earlier fixed-list profile; an explicit local false is retained.
   if (typeof profile.auto_adopt !== 'boolean' && typeof baked.auto_adopt === 'boolean') {
     profile.auto_adopt = baked.auto_adopt;
     updated = true;
   }
-  if (updated) writePrivate(saved, profile);
+  return {profile, updated};
+}
+function chooseConfigSync(live, saved, rom, options = {}) {
+  if (saved === null) {
+    if (live !== null) return {live: null, saved: live};
+    if (rom !== null) return {live: rom, saved: rom};
+    return {live: null, saved: null};
+  }
+  if (live === null) return {live: saved, saved: null};
+  if (live === saved) return {live: null, saved: null};
+  if (rom !== null && live === rom) {
+    // sysupgrade -n recreates the firmware default on overlay; /data wins.
+    return {live: saved, saved: null};
+  }
+  // On the first run of a new boot, the package uci-defaults may have just
+  // rewritten a fresh firmware config. Prefer the /data copy in that case;
+  // otherwise a live UCI edit wins and is mirrored to /data.
+  if (options.firstRun && options.liveAfterBoot) return {live: saved, saved: null};
+  return {live: null, saved: live};
+}
+function bootTimeSeconds() {
+  try {
+    const line = fs.readFileSync('/proc/stat', 'utf8').split('\n').find(l => l.startsWith('btime '));
+    const value = Number(line?.split(/\s+/)[1]);
+    if (Number.isFinite(value) && value > 0) return value;
+  } catch {}
+  try {
+    const uptime = Number(fs.readFileSync('/proc/uptime', 'utf8').split(/\s+/)[0]);
+    if (Number.isFinite(uptime) && uptime >= 0) return Math.floor(Date.now() / 1000 - uptime);
+  } catch {}
+  return 0;
+}
+function syncAcConfigBackup() {
+  const live = readTextIfExists(CONFIG);
+  const saved = readTextIfExists(SAVED_CONFIG);
+  const bootId = (readTextIfExists(BOOT_ID) || '').trim();
+  const syncedBoot = (readTextIfExists(CONFIG_SYNC_BOOT) || '').trim();
+  const firstRun = Boolean(bootId && syncedBoot !== bootId);
+  let liveAfterBoot = false;
+  if (firstRun && live !== null) {
+    try {
+      const bootMs = bootTimeSeconds() * 1000;
+      liveAfterBoot = bootMs > 0 && fs.statSync(CONFIG).mtimeMs >= bootMs - 1000;
+    } catch { liveAfterBoot = false; }
+  }
+  const plan = chooseConfigSync(live, saved, readTextIfExists(ROM_CONFIG), {firstRun, liveAfterBoot});
+  if (plan.live !== null) writeAtomicText(CONFIG, plan.live, 0o600);
+  if (plan.saved !== null) writeAtomicText(SAVED_CONFIG, plan.saved, 0o600);
+  if (firstRun) writeAtomicText(CONFIG_SYNC_BOOT, `${bootId}\n`, 0o600);
+}
+function backupAcConfig() {
+  const live = readTextIfExists(CONFIG);
+  if (live !== null && live !== readTextIfExists(SAVED_CONFIG)) {
+    writeAtomicText(SAVED_CONFIG, live, 0o600);
+  }
+}
+function loadProfile() {
+  const bakedText = readTextIfExists(PROFILE) ?? readTextIfExists(ROM_PROFILE);
+  if (bakedText === null) throw new Error('firmware AP profile is missing');
+  const baked = parseJSON(bakedText, 'firmware AP profile');
+  if (!dataMounted()) throw new Error('persistent /data is not ready; waiting');
+  fs.mkdirSync(DATA, {recursive: true, mode: 0o700});
+  fs.chmodSync(DATA, 0o700);
+  const savedFile = `${DATA}/profile.json`;
+  const savedText = readTextIfExists(savedFile);
+  const saved = savedText === null ? null : parseJSON(savedText, 'persistent AP profile');
+  const {profile, updated} = mergeProfileSeed(baked, saved);
+  if (updated) writePrivate(savedFile, profile);
+  else fs.chmodSync(savedFile, 0o600);
   if (!Array.isArray(profile.targets) || (!profile.targets.length && !profile.auto_adopt) ||
       profile.targets.some(t => !mac(t.mac))) throw new Error('AP allowlist is invalid');
   return profile;
@@ -282,25 +364,40 @@ async function bootstrap(db, password) {
   }
 }
 
-async function prepareAC(profile) {
+async function ensurePersistentDB(profile) {
   const persistent = `${DATA}/ac-db`;
   fs.mkdirSync(persistent, {recursive: true, mode: 0o700});
   fs.mkdirSync(DB, {recursive: true, mode: 0o700});
   // Keep the package's supported logical DB path; use a bind mount rather than
   // a symlink so both old and new upstream path guards accept the directory.
-  const a = fs.statSync(persistent), b = fs.statSync(DB);
-  const bound = a.dev === b.dev && a.ino === b.ino;
+  const isBound = () => {
+    const a = fs.statSync(persistent), b = fs.statSync(DB);
+    return a.dev === b.dev && a.ino === b.ino;
+  };
+  let bound = isBound();
   const ready = `${DATA}/prepared-v1`;
   if (!bound || !fs.existsSync(ready)) {
+    // Stop S90 before touching the live directory or bind-mounting over it.
+    // Its database must never be opened while the persistent mount is absent.
     run('/etc/init.d/gecoosac', ['stop']);
     run('/etc/init.d/gecoosac', ['disable']);
     if (!bound && !fs.existsSync(`${persistent}/data.db`) && fs.existsSync(`${DB}/data.db`)) {
+      // Initial migration is strictly overlay -> /data. An existing /data DB
+      // always wins and is never overwritten by the overlay copy.
       fs.cpSync(DB, persistent, {recursive: true, preserveTimestamps: true});
     }
     await bootstrap(persistent, profile.ac_password || 'admin');
     if (!bound) run('mount', ['-o', 'bind', persistent, DB]);
+    bound = isBound();
+    if (!bound) throw new Error('AC database bind mount failed');
     fs.writeFileSync(ready, 'default-template-disabled\n', {mode: 0o600});
   }
+  if (!isBound()) throw new Error('AC database bind mount is unavailable');
+  return persistent;
+}
+
+async function prepareAC(profile) {
+  syncAcConfigBackup();
   let configChanged = false;
   for (const [key, value] of Object.entries({enabled: '1', db_dir: `${DB}/`,
     port: '60650', isonlyoneprot: '1', debug: '0', log_level: 'info', showtip: '0'})) {
@@ -310,6 +407,7 @@ async function prepareAC(profile) {
     }
   }
   if (configChanged) run('uci', ['commit', 'gecoosac']);
+  backupAcConfig();
   // The auto worker owns startup: native AC must not open a fresh default DB
   // at S90 before /data and the disabled default template have been prepared.
   run('/etc/init.d/gecoosac', ['disable']);
@@ -323,6 +421,10 @@ async function prepareAC(profile) {
       }
     }
   }
+  return ac;
+}
+
+function lanEndpoint() {
   const lan = parseJSON(run('ubus', ['call', 'network.interface.lan', 'status']), 'LAN status');
   if (!lan.up || !lan.l3_device || !/^[A-Za-z0-9_.:-]+$/.test(lan.l3_device)) {
     throw new Error('LAN is not ready');
@@ -331,7 +433,13 @@ async function prepareAC(profile) {
   if (!/inet 6\.7\.8\.9\/32\b/.test(addresses)) {
     run('ip', ['addr', 'add', '6.7.8.9/32', 'dev', lan.l3_device]);
   }
-  return {ac, lan: lan['ipv4-address'] || []};
+  return lan['ipv4-address'] || [];
+}
+
+function desiredWifi(profile) {
+  const values = parseJSON(run('ubus', ['call', 'uci', 'get', '{"config":"wireless"}'], true) || '{}', 'Wi-Fi configuration').values || {};
+  const runtime = parseJSON(run('ubus', ['call', 'network.wireless', 'status'], true) || '{}', 'Wi-Fi status');
+  return wifiProfiles(values, runtime, profile);
 }
 
 async function main() {
@@ -340,11 +448,20 @@ async function main() {
   if (!BOARDS.has(board)) return;
   const profile = loadProfile();
   if (!profile.enabled) return;
-  // Missing credentials or a not-yet-ready router WLAN must not start AC.
-  const values = parseJSON(run('ubus', ['call', 'uci', 'get', '{"config":"wireless"}'], true) || '{}', 'Wi-Fi configuration').values || {};
-  const runtime = parseJSON(run('ubus', ['call', 'network.wireless', 'status'], true) || '{}', 'Wi-Fi status');
-  const desired = wifiProfiles(values, runtime, profile);
-  const {ac, lan} = await prepareAC(profile);
+  // Persistence and the native AC service are independent of Wi-Fi PHY state.
+  await ensurePersistentDB(profile);
+  const ac = await prepareAC(profile);
+  let desired;
+  try {
+    desired = desiredWifi(profile);
+  } catch (error) {
+    // Missing PHY / not-yet-ready WLAN must not block persistence or AC startup.
+    console.warn(`gecoosac-auto: Wi-Fi template skipped: ${error.message}`);
+    writePrivate(STATUS, {time: new Date().toISOString(), board, wifi: 'skipped',
+      wifi_reason: error.message, ac: 'running'});
+    return;
+  }
+  const lan = lanEndpoint();
   const results = await reconcile(ac, profile.targets, desired.entries, {
     autoAdopt: profile.auto_adopt === true, lan,
     onDiscovered: discovered => {
@@ -353,8 +470,8 @@ async function main() {
       writePrivate(`${DATA}/profile.json`, profile);
     }
   });
-  writePrivate(STATUS, {time: new Date().toISOString(), board, source: desired.source,
-    ssids: desired.entries.map(e => ({ssid: e.ssid, bands: e.bands})), results});
+  writePrivate(STATUS, {time: new Date().toISOString(), board, wifi: 'ready',
+    source: desired.source, ssids: desired.entries.map(e => ({ssid: e.ssid, bands: e.bands})), results});
   if (results.some(r => r.result === 'queued')) {
     console.log('gecoosac-auto: queued Wi-Fi template for allowlisted AP(s)');
   }
@@ -379,7 +496,8 @@ async function lockedMain() {
   try { await main(); } finally { fs.rmSync(LOCK, {recursive: true, force: true}); }
 }
 
-module.exports = {mac, inLAN, discoverAPs, wifiProfiles, makeTemplate, matches, reconcile, AC, parseJSON};
+module.exports = {mac, inLAN, discoverAPs, wifiProfiles, makeTemplate, matches, reconcile, AC, parseJSON,
+  mergeProfileSeed, chooseConfigSync};
 if (require.main === module) lockedMain().catch(error => {
   // Error messages are deliberately stage-only; never log UCI/API payloads.
   writePrivate(STATUS, {time: new Date().toISOString(), error: error.message});

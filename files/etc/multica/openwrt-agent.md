@@ -130,6 +130,6 @@
 
 - **唯一真源**：`/data/shared/agent-tools/`；Skills 放在 `skills/<name>/SKILL.md`，可选的 CommandCode MCP 配置放在 `mcp.json`。该目录和其中内容必须由管理员审阅维护，业务凭据、OAuth、Token 和 Cookie 禁止写入。
 - **Pi / CommandCode 入口**：`/usr/sbin/agent-tools-link` 将共享 Skills 接入 `/data/pi/agent/skills` 与 `/data/commandcode/skills`；入口不存在时使用目录软链接，已有目录则只为缺失 Skill 建立单项软链接，不覆盖已有内容。新增 Skill 后再次运行此命令即可刷新。
-- **MCP 边界**：CommandCode 可通过 `cmd mcp add --scope user` 管理 `/data/commandcode/mcp.json`；共享 `mcp.json` 仅在 `/data/commandcode/mcp.json` 不存在时建立软链接。Pi 没有内置 MCP，需使用已安装扩展，或把 MCP 服务封装成带 README 的 Skill/CLI。
+- **MCP 边界**：CommandCode 可通过 `cmd mcp add --scope user` 管理 `/data/commandcode/mcp.json`；共享 `mcp.json` 仅在 `/data/commandcode/mcp.json` 不存在时建立软链接。Pi 已通过 `"extensions": ["builtin:mcp"]` 启用原生 MCP 支持（不要再安装已退役的 `pi-mcp-adapter`），用户级 MCP 配置位于 `/data/pi/agent/mcp.json`（`/root/.pi -> /data/pi`），可通过 `pi mcp add` 或 `/usr/sbin/openwrt-mcp-pi-pair` 写入且不会覆盖无关 server；Multica 启动 Pi 时通过临时 `mcp-extension.mjs` 注入工作区 MCP，同名 server 不会重复启动。
 - **Multica 关系**：Multica 不直接加载上述共享 Skills/MCP；使用 Pi provider 时由 Pi 加载。当前共享目录接入仅保证 Pi/CommandCode，不应假设已自动接入 OpenCode。角色卡同步与 Skills/MCP 配置是两条不同链路。
 - **启动与维护**：`/data` 挂载时和 Multica 启动前会幂等运行 `agent-tools-link`。如果 `/data` 未挂载，Agent 不得把共享目录改写到根 overlay；应先报告数据盘状态。
