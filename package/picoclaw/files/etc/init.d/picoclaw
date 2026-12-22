@@ -40,10 +40,10 @@ start_service() {
 	magpie_url="$(cfg magpie_url 'http://127.0.0.1:3425/v1')"
 	magpie_container="$(cfg magpie_container 'magpie')"
 	magpie_wait="$(cfg magpie_wait_seconds '30')"
-	magpie_default="$(cfg magpie_default_model 'auto-server')"
+	magpie_default="$(cfg magpie_default_model 'group/automodel')"
 
 	case "$magpie_wait" in ''|*[!0-9]*) magpie_wait=30 ;; esac
-	[ -n "$magpie_default" ] || magpie_default="auto-server"
+	[ -n "$magpie_default" ] || magpie_default="group/automodel"
 
 	case "$host" in
 		127.0.0.1|localhost) host="127.0.0.1" ;;
