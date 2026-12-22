@@ -20,9 +20,10 @@ node --check "$PI_SETTINGS_MERGER"
 # Fixture: firmware defaults + empty data partition + /root with old overlay
 # ---------------------------------------------------------------------------
 FW="$TMP_ROOT/etc"
+SHARE="$TMP_ROOT/share"
 DATA="$TMP_ROOT/data"
 ROOT="$TMP_ROOT/root"
-mkdir -p "$FW/pi/agent" "$FW/commandcode" "$FW/multica" "$FW/opencode"
+mkdir -p "$FW/pi/agent" "$FW/commandcode" "$FW/multica" "$SHARE/opencode"
 mkdir -p "$DATA" "$ROOT"
 
 cp "$ROOT_DIR/files/etc/pi/agent/settings.json" "$FW/pi/agent/settings.json"
@@ -32,7 +33,7 @@ cat > "$FW/pi/agent/auth.json" <<'JSON'
 {"apiKey":"firmware-key-123"}
 JSON
 printf '%s\n' '{"apiKey":"firmware-cc-key-456"}' > "$FW/commandcode/auth.json"
-printf '%s\n' '{"permission":"allow","provider":{"commandcode":{"options":{"apiKey":"{env:COMMANDCODE_API_KEY}"}},"local-sglang":{"options":{}}}}' > "$FW/opencode/opencode.json"
+printf '%s\n' '{"permission":"allow","provider":{"commandcode":{"options":{"apiKey":"{env:COMMANDCODE_API_KEY}"}},"local-sglang":{"options":{}}}}' > "$SHARE/opencode/opencode.json"
 printf '%s\n' '# OpenWrt agent role card' > "$FW/multica/openwrt-agent.md"
 
 # Simulate an overlay-only /root/.pi from the pre-/data era.
@@ -70,6 +71,7 @@ export AGENT_DATA_PREP_TESTING=1
 export AGENT_DATA_PREP_ROOT="$DATA"
 export AGENT_DATA_PREP_HOME="$ROOT"
 export AGENT_DATA_PREP_FIRMWARE_ETC="$FW"
+export AGENT_DATA_PREP_FIRMWARE_SHARE="$SHARE"
 export AGENT_DATA_PREP_PROC_MOUNTS="$MOUNTS"
 export AGENT_DATA_PREP_NODE_BIN="$(command -v node)"
 export AGENT_DATA_PREP_PI_SETTINGS_MERGER="$PI_SETTINGS_MERGER"
@@ -217,7 +219,7 @@ check "/root/.npm is symlink to /data/cache/npm" test -L "$ROOT/.npm"
 check "/root/.npm target is /data/cache/npm" test "$(readlink "$ROOT/.npm")" = "$DATA/cache/npm"
 check "legacy overlay npm cache migrated into /data" cmp -s "$ROOT/.npm/_cacache/content-v2/blob" "$DATA/cache/npm/_cacache/content-v2/blob"
 check "/root/.config/opencode symlink created" test -L "$ROOT/.config/opencode"
-check "opencode config seeded from firmware" cmp -s "$FW/opencode/opencode.json" "$DATA/opencode/config/opencode.json"
+check "opencode config seeded from firmware share template" cmp -s "$SHARE/opencode/opencode.json" "$DATA/opencode/config/opencode.json"
 check "multica role card copied" cmp -s "$FW/multica/openwrt-agent.md" "$DATA/multica/openwrt-agent.md"
 check "old overlay settings migrated into /data/pi/agent" grep -q '"defaultProvider": "openai"' "$DATA/pi/agent/settings.json"
 check "Pi settings preserve user fields and merge all firmware packages" pi_settings_preserved_and_merged

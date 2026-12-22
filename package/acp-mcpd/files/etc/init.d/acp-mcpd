@@ -1,0 +1,60 @@
+#!/bin/sh /etc/rc.common
+
+START=99
+STOP=10
+USE_PROCD=1
+
+CONFIG="acp-mcpd"
+SECTION="main"
+
+cfg() {
+	local value
+	value="$(uci -q get "$CONFIG.$SECTION.$1" 2>/dev/null || true)"
+	[ -n "$value" ] || value="$2"
+	printf '%s' "$value"
+}
+
+log() { logger -t acp-mcpd "$*" 2>/dev/null || true; }
+
+start_service() {
+	local enabled home conf listen cg mem_high mem_max pids_max en_oc en_omp en_cmdc
+	enabled="$(cfg enabled '0')"
+	[ "$enabled" = "1" ] || return 0
+
+	home="$(cfg home '/data/agents/acp-mcpd')"
+	conf="$(cfg config "$home/config/config.json")"
+	listen="$(cfg listen '127.0.0.1:18791')"
+	cg="$(cfg cgroup_enabled '1')"
+	mem_high="$(cfg memory_high_mib '640')"
+	mem_max="$(cfg memory_max_mib '896')"
+	pids_max="$(cfg pids_max '64')"
+	en_oc="$(cfg enable_opencode '1')"
+	en_omp="$(cfg enable_omp '1')"
+	en_cmdc="$(cfg enable_command_code '0')"
+
+	case "$listen" in
+		127.0.0.1:*|localhost:*|\[::1\]:*) ;;
+		*) log "refusing non-loopback listen '$listen'; service not started"; return 0 ;;
+	esac
+
+	ACP_MCPD_HOME="$home" 	ACP_MCPD_CONFIG="$conf" 	ACP_MCPD_LISTEN="$listen" 	ACP_MCPD_CGROUP_ENABLED="$cg" 	ACP_MCPD_MEMORY_HIGH_MIB="$mem_high" 	ACP_MCPD_MEMORY_MAX_MIB="$mem_max" 	ACP_MCPD_PIDS_MAX="$pids_max" 	ACP_MCPD_ENABLE_OPENCODE="$en_oc" 	ACP_MCPD_ENABLE_OMP="$en_omp" 	ACP_MCPD_ENABLE_COMMAND_CODE="$en_cmdc" 		/usr/libexec/acp-mcpd-prepare || {
+		log "data partition unavailable or prepare failed; service not started"
+		return 0
+	}
+
+	[ -f "$conf" ] && [ ! -L "$conf" ] || { log "config missing or symlinked: $conf"; return 0; }
+	[ -x /usr/bin/acp-mcpd ] || { log "missing /usr/bin/acp-mcpd"; return 0; }
+
+	procd_open_instance acp_mcpd
+	procd_set_param command /usr/bin/acp-mcpd -config "$conf" -require-mount /data
+	procd_set_param env PATH="/data/agent-runtime/current/node/bin:/data/agent-runtime/current/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+	procd_set_param limits core="0" nofile="1024 1024"
+	procd_set_param respawn 3600 30 5
+	procd_set_param stdout 1
+	procd_set_param stderr 1
+	procd_close_instance
+}
+
+service_triggers() {
+	procd_add_reload_trigger "$CONFIG"
+}

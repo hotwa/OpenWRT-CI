@@ -34,3 +34,4 @@ CONFIG_PACKAGE_openwrt-mcp=y
 # CONFIG_PACKAGE_picoclaw is not set
 # CONFIG_PACKAGE_luci-app-picoclaw is not set
 # CONFIG_PACKAGE_omp-runtime is not set
+# CONFIG_PACKAGE_acp-mcpd is not set

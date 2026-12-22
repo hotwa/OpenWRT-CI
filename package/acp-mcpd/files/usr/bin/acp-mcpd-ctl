@@ -1,0 +1,92 @@
+#!/bin/sh
+# Management helper for acp-mcpd (never prints Bearer tokens).
+set -eu
+
+HOME_DIR="${ACP_MCPD_HOME:-/data/agents/acp-mcpd}"
+CONF_FILE="${ACP_MCPD_CONFIG:-$HOME_DIR/config/config.json}"
+TOK_FILE="${ACP_MCPD_TOKEN_FILE:-$HOME_DIR/credentials/picoclaw.token}"
+PICOCLAW_CONF="${PICOCLAW_CONFIG:-/data/agents/picoclaw/config/config.json}"
+LOCK_DIR="${PICOCLAW_CONFIG_LOCK:-/var/run/picoclaw-config.lock}"
+LOCK_WAIT="${PICOCLAW_LOCK_WAIT:-15}"
+PATH="/data/agent-runtime/current/node/bin:/data/agent-runtime/current/bin:/data/node/bin:/opt/node/bin:$PATH"
+export PATH
+
+listen_url() {
+	local l
+	l="$(jsonfilter -i "$CONF_FILE" -e '@.server.listen' 2>/dev/null || echo '127.0.0.1:18791')"
+	printf 'http://%s' "$l"
+}
+
+acquire_lock() {
+	mkdir -p "${LOCK_DIR%/*}" 2>/dev/null || true
+	local waited=0
+	while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+		if [ -f "$LOCK_DIR/pid" ]; then
+			local old_pid
+			old_pid="$(cat "$LOCK_DIR/pid" 2>/dev/null || true)"
+			case "$old_pid" in
+				''|*[!0-9]*) rm -rf "$LOCK_DIR" 2>/dev/null || true; continue ;;
+				*) kill -0 "$old_pid" 2>/dev/null || { rm -rf "$LOCK_DIR" 2>/dev/null || true; continue; } ;;
+			esac
+		fi
+		[ "$waited" -ge "$LOCK_WAIT" ] && { echo "config lock busy" >&2; return 1; }
+		sleep 1
+		waited=$((waited + 1))
+	done
+	printf '%s\n' "$$" > "$LOCK_DIR/pid"
+	trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM
+}
+
+case "${1:-status}" in
+	status|health)
+		curl -fsS --max-time 4 "$(listen_url)/health"
+		echo
+		;;
+	rotate-token)
+		mkdir -p "${TOK_FILE%/*}"
+		umask 077
+		tmp="$TOK_FILE.tmp.$$"
+		head -c 32 /dev/urandom | sha256sum | awk '{print $1}' > "$tmp"
+		chmod 0600 "$tmp"
+		mv "$tmp" "$TOK_FILE"
+		echo "Rotated token at $TOK_FILE (restart acp-mcpd and re-pair clients)."
+		;;
+	pair-picoclaw)
+		[ -f "$TOK_FILE" ] && [ ! -L "$TOK_FILE" ] || { echo "token file missing: $TOK_FILE" >&2; exit 1; }
+		[ -f "$PICOCLAW_CONF" ] && [ ! -L "$PICOCLAW_CONF" ] || { echo "picoclaw config missing: $PICOCLAW_CONF" >&2; exit 1; }
+		command -v node >/dev/null 2>&1 || { echo "node required for atomic JSON merge" >&2; exit 1; }
+		acquire_lock
+		mcp_url="$(listen_url)$(jsonfilter -i "$CONF_FILE" -e '@.server.path' 2>/dev/null || echo '/mcp')"
+		node -e '
+const fs = require("fs");
+const [p, tokPath, url] = process.argv.slice(1);
+const st = fs.lstatSync(p);
+if (!st.isFile()) process.exit(2);
+const d = JSON.parse(fs.readFileSync(p, "utf8"));
+const tok = fs.readFileSync(tokPath, "utf8").trim();
+if (tok.length < 16) process.exit(3);
+if (!d.tools || typeof d.tools !== "object") d.tools = {};
+if (!d.tools.mcp || typeof d.tools.mcp !== "object") d.tools.mcp = {};
+d.tools.mcp.enabled = true;
+if (!d.tools.mcp.servers || typeof d.tools.mcp.servers !== "object") d.tools.mcp.servers = {};
+d.tools.mcp.servers["acp-bridge"] = {
+  enabled: true,
+  type: "http",
+  url,
+  headers: { Authorization: "Bearer " + tok }
+};
+const tmp = p + ".tmp." + process.pid;
+fs.writeFileSync(tmp, JSON.stringify(d, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+fs.renameSync(tmp, p);
+' "$PICOCLAW_CONF" "$TOK_FILE" "$mcp_url"
+		if id -u picoclaw >/dev/null 2>&1; then
+			chown picoclaw:picoclaw "$PICOCLAW_CONF" 2>/dev/null || true
+		fi
+		chmod 0600 "$PICOCLAW_CONF"
+		echo "Paired acp-bridge ($mcp_url) into $PICOCLAW_CONF (restart picoclaw to apply)."
+		;;
+	*)
+		echo "Usage: acp-mcpd-ctl {status|health|rotate-token|pair-picoclaw}" >&2
+		exit 2
+		;;
+esac

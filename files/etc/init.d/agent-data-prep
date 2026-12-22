@@ -15,6 +15,7 @@ STOP=10
 DATA_ROOT="${AGENT_DATA_PREP_ROOT:-/data}"
 ROOT_HOME="${AGENT_DATA_PREP_HOME:-/root}"
 FIRMWARE_ETC="${AGENT_DATA_PREP_FIRMWARE_ETC:-/etc}"
+FIRMWARE_SHARE="${AGENT_DATA_PREP_FIRMWARE_SHARE:-/usr/share}"
 PROC_MOUNTS="${AGENT_DATA_PREP_PROC_MOUNTS:-/proc/mounts}"
 PI_SETTINGS_MERGER="${AGENT_DATA_PREP_PI_SETTINGS_MERGER:-/usr/sbin/pi-settings-merge.js}"
 PI_FIRMWARE_NODE_ROOT="${AGENT_DATA_PREP_PI_FIRMWARE_NODE_ROOT:-/opt/node}"
@@ -447,12 +448,12 @@ start() {
 	# seed /data config from firmware default and upgrade configs lacking the
 	# CommandCode or local SGLang fallback provider, with timestamped backups.
 	# Skipped entirely on low-memory
-	# builds (re-ss-01) that ship no /etc/opencode/opencode.json.
-	if [ -f "$FIRMWARE_ETC/opencode/opencode.json" ]; then
+	# builds (re-ss-01) that ship no /usr/share/opencode/opencode.json.
+	if [ -f "$FIRMWARE_SHARE/opencode/opencode.json" ]; then
 		mkdir -p "$DATA_ROOT/opencode/config" "$DATA_ROOT/opencode/cache" \
 			"$DATA_ROOT/opencode/data" "$DATA_ROOT/opencode/state" 2>/dev/null || true
 		if [ ! -f "$DATA_ROOT/opencode/config/opencode.json" ]; then
-			cp "$FIRMWARE_ETC/opencode/opencode.json" "$DATA_ROOT/opencode/config/opencode.json" 2>/dev/null && \
+			cp "$FIRMWARE_SHARE/opencode/opencode.json" "$DATA_ROOT/opencode/config/opencode.json" 2>/dev/null && \
 				chmod 0644 "$DATA_ROOT/opencode/config/opencode.json" 2>/dev/null || true
 		fi
 		if [ -f "$DATA_ROOT/opencode/config/opencode.json" ] && \
@@ -460,7 +461,7 @@ start() {
 			  ! grep -q '"local-sglang"' "$DATA_ROOT/opencode/config/opencode.json" 2>/dev/null; }; then
 			cp -p "$DATA_ROOT/opencode/config/opencode.json" \
 				"$DATA_ROOT/opencode/config/opencode.json.bak.$(date +%Y%m%d%H%M%S 2>/dev/null || echo provider-migration)" 2>/dev/null || true
-			cp "$FIRMWARE_ETC/opencode/opencode.json" "$DATA_ROOT/opencode/config/opencode.json" 2>/dev/null || true
+			cp "$FIRMWARE_SHARE/opencode/opencode.json" "$DATA_ROOT/opencode/config/opencode.json" 2>/dev/null || true
 		fi
 		mkdir -p "$ROOT_HOME/.config" 2>/dev/null || true
 		if [ ! -e "$ROOT_HOME/.config/opencode" ] || [ -L "$ROOT_HOME/.config/opencode" ]; then
