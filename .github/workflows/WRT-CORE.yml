@@ -520,6 +520,8 @@ jobs:
           add_file package/libffi-compat        "$GITHUB_WORKSPACE/Scripts/compat/libffi/Makefile"
           add_file script/patch-nikki-subscription-status "$GITHUB_WORKSPACE/Scripts/patch_nikki_subscription_status.sh"
           add_file script/patch-nikki-router-selector-guard "$GITHUB_WORKSPACE/Scripts/patch_nikki_router_selector_guard.py"
+          add_file script/patch-gecoosac-rpcd       "$GITHUB_WORKSPACE/Scripts/patch_gecoosac_rpcd.py"
+          add_file script/validate-image-rpcd-ucode "$GITHUB_WORKSPACE/Scripts/validate_image_rpcd_ucode.sh"
           add_file script/Handles.sh            "$GITHUB_WORKSPACE/Scripts/Handles.sh"
           if [ "${WRT_REQUIRED_DEVICE:-}" = jdcloud_re-cs-02 ] &&
              { [ "${WRT_COMMIT:-}" = 0fb9b10cb9df51fb076470e1dd93d1c30dd89d83 ] ||
@@ -1373,6 +1375,10 @@ jobs:
 
           "$GITHUB_WORKSPACE/Scripts/GuardAthenaLedArtifact.sh" \
             "$PWD/.config" "$PWD/bin/targets"
+
+          node --check "$GITHUB_WORKSPACE/files/usr/libexec/gecoosac-auto.js"
+          bash "$GITHUB_WORKSPACE/Scripts/validate_image_rpcd_ucode.sh" \
+            --wrt-dir "$PWD"
 
       - name: Record Compile Cache Stats
         if: env.WRT_TEST != 'true'

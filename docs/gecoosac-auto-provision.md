@@ -22,6 +22,9 @@
   同名同密码的频段合并；RE-CS-02 的多个不同 SSID 则分别保留，最多四个。
   不复制访客 VLAN、STA 上联或关闭的无线接口。配置存在但无线尚未启动时等待，
   不提前用预设覆盖它。主路由配置的频段映射也予以保留。
+- 持久化 bind mount、UCI 配置恢复和 AC 服务启动都在 Wi-Fi 检查之前完成。
+  无 Wi-Fi PHY 或 LAN Wi-Fi 未就绪时只跳过 AP 模板下发，并在状态文件中写入
+  `wifi: "skipped"`（附 `wifi_reason`），不再拖累 `/etc/gecoosac` 绑定和 AC 服务。
 - 主路由没有已启用的 LAN Wi-Fi 时，用预设 `RE-AP`，WPA2，2.4GHz 和所有
   可用的 5GHz 射频同名同密码。当前两台 AP 均支持 2.4GHz 和 5GHz。
 - 管理模板明确设置自动信道和自动发射功率，开启集客 k/v/r 漫游辅助
@@ -50,14 +53,31 @@
 
 有效配置位于 `/data/gecoosac-auto/profile.json`，权限 600；AC 数据库在
 `/data/gecoosac-auto/ac-db`，绑定挂载到插件支持的 `/etc/gecoosac`。
+`/data/gecoosac-auto/gecoosac.config` 是 `/etc/config/gecoosac` 的持久副本。
 仅在确认 `/data` 是可写的独立持久化文件系统后才运行，未挂载时等待下次检查，
 不把文件写到根 overlay 上伪装成持久化数据。
 
-固件的 `/etc/gecoosac-auto/profile.json` 用于首次初始化；已保存的本机配置优先。
-早期没有 `auto_adopt` 字段的持久化配置会补入新固件的默认值；显式配置为 `false`
-则保持关闭。自动加入的设备列表写入 `/data`，随其持久化保存。
-普通保留配置升级另有 `/lib/upgrade/keep.d/gecoosac-auto` 备份清单。
-清空 overlay 升级时，只要 `/data` 分区仍保留，配置和模板会恢复。
+启动顺序固定为：读取 profile → 校验 `/data` → 绑定持久化数据库（首次先停止并禁用
+`/etc/init.d/gecoosac`，仅在 `/data` 尚无数据库时才从 overlay 单向迁移）→ 恢复/校验
+UCI 配置 → 启动 AC 服务 → 尝试 Wi-Fi 模板下发。这样即使本机没有 Wi-Fi PHY，
+`/etc/gecoosac` 仍是 `/data/gecoosac-auto/ac-db` 的 bind mount，AC 服务也会正常运行。
+`/etc/init.d/gecoosac` 的 `sync_cron`、`/usr/share/gecoosac/runtime.sh` 的路径校验和
+`dataMounted()` 的文件系统/可写校验保持不变。
+
+`/etc/config/gecoosac` 的恢复规则：`/data` 副本存在时，若 overlay 配置缺失或仍是
+`/rom/etc/config/gecoosac` 的固件默认值（例如 `sysupgrade -n` 后），用 `/data` 副本恢复；
+若固件包的 `uci-defaults` 在新启动首轮刚刚改写了刚解压的默认配置（`/data` 已记录该
+`boot_id` 之前的状态且文件 mtime 不早于启动时间），同样以 `/data` 副本为准；
+若本地 UCI 配置已被修改且不同于固件默认值，则以本地修改为准并回写 `/data` 副本。
+因此正常保留配置升级和清空 overlay 的 `sysupgrade -n` 都不会丢失 AC UCI 配置。
+
+固件内置的 `/etc/gecoosac-auto/profile.json`（缺失时回退 `/rom` 引导副本）仅作为种子；
+首次运行写入 `/data/gecoosac-auto/profile.json`，之后始终以 `/data` 副本为准。
+固件升级只补入尚未设置的新字段（例如缺失的 `auto_adopt` 或空的初始 `fallback_key`），
+不会用固件默认值覆盖 `/data` 里已有的 `fallback_ssid`、`fallback_key`、`targets` 或
+显式 `auto_adopt=false`。自动加入的设备列表写入 `/data`，随其持久化保存。
+普通保留配置升级另有 `/lib/upgrade/keep.d/gecoosac-auto` 备份清单；`sysupgrade -n`
+即使跳过 keep 清单，也会在启动后从 `/data` 恢复配置、profile 和 AC 数据库。
 格式化 `/data` 或更换路由器不属于该恢复范围，需要私有固件预置密码或重新配置。
 
 仓库内预设密码为空。RE-CS-07、RE-Mesh、RE 容器测试、通用 QCA、WLG RE-CS-07
@@ -72,6 +92,21 @@
 准备好数据库和持久化挂载后再显式启动 `/etc/init.d/gecoosac`。
 服务启动与 cron 调用通过 PID 锁避免重叠。
 
+构建期还会执行两类静态校验：
+
+- `Scripts/Packages.sh` 拉取 `luci-app-gecoosac` 后对 `./luci-app-gecoosac` 及
+  `VIKINGYFY/packages` 的 `./packages/luci-app-gecoosac` 调用
+  `Scripts/patch_gecoosac_rpcd.py`。若 `luci.gecoosac` 是 ucode RPC 插件，
+  会移除目标固件不存在的 `init_action` 导入，改用插件内基于 `popen` 的本地实现
+  （`start`/`restart` 与 `sync_cron` 调用点不变）；若上游已是 shell 插件则跳过。
+- `WRT-CORE.yml` 编译完成后执行 `node --check files/usr/libexec/gecoosac-auto.js`，
+  并调用 `Scripts/validate_image_rpcd_ucode.sh`，在目标架构 rootfs 上对
+  `/usr/share/rpcd/ucode/*` 的每个插件执行 `ucode -c <plugin>`，同时解析
+  `import { ... } from 'luci.*'` 并与 `/usr/share/ucode/**/*.uc` 的 `export`
+  比对（`ucode -c` 不校验导入符号是否存在），也会校验 `/usr/libexec/rpcd/` 中的
+  ucode 脚本和模块导入路径。任何语法错误或缺失导入符号都会直接失败构建，避免
+  运行时出现整个 `luci.gecoosac` RPC 对象未注册。
+
 ## 检查与修改
 
 ```sh
@@ -81,9 +116,11 @@ grep '#gecoosac-auto' /etc/crontabs/root
 logread -e gecoosac-auto
 ```
 
-状态只包含 SSID、频段、目标状态及同步时间，不包含密码。`queued` 表示 AC 已接受
-模板或绑定请求，仍须等待 AP 上报并核对 AP 实际 Wi-Fi；`unchanged` 表示 AC
-保存的模板和绑定已一致；`absent` 表示本次未找到在线目标。
+状态包含 `wifi` 阶段、AC 运行状态、SSID、频段、目标状态及同步时间，不包含密码。
+`wifi: "skipped"` 表示持久化和 AC 服务已完成，但 Wi-Fi 不可用或配置无效而跳过模板下发；
+`wifi: "ready"` 表示已执行模板比对。`queued` 表示 AC 已接受模板或绑定请求，仍须等待
+AP 上报并核对 AP 实际 Wi-Fi；`unchanged` 表示 AC 保存的模板和绑定已一致；`absent`
+表示本次未找到在线目标。
 
 修改 `/data/gecoosac-auto/profile.json` 中的 `fallback_ssid`、`fallback_key`、
 `targets`、`auto_adopt` 后运行一次脚本即可。不要修改默认模板的 enable；自动管理要求它保持
