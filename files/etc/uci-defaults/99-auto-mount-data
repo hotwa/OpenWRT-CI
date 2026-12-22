@@ -870,7 +870,8 @@ prepare_agent_storage() {
 
 	# cloudcollector API key placeholder. An empty file keeps the path stable
 	# so Pi/CommandCode can reference it without a missing-file error; the real
-	# key is injected at build time or by the operator.
+	# key is injected at build time or by the operator. Runs once via uci-defaults
+	# on fresh boot/reset (not regular reboots); referenced by pi/agent/models.json.
 	if [ ! -e "$DATA_ROOT/pi/agent/secrets/cloudcollector-api-key" ]; then
 		( umask 077; : >"$DATA_ROOT/pi/agent/secrets/cloudcollector-api-key" ) || return 1
 	fi

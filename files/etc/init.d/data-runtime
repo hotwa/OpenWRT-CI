@@ -191,6 +191,9 @@ data_write_probe() {
 
 overlay_available_kib() { df -Pk "$OVERLAY_ROOT" 2>/dev/null | awk 'NR > 1 && NF >= 4 { value = $4 } END { print value + 0 }'; }
 
+# Create the persistent skeleton directories referenced by /var/run/data-runtime.env
+# and crontab (e.g. NPM_CONFIG_CACHE=/data/cache/npm). Deleting these empty dirs is
+# temporary because S90data-runtime recreates them on boot/restart by design.
 prepare_persistent_root() {
 	mkdir -p "$DATA_ROOT/cache/npm" "$DATA_ROOT/cache/pnpm" "$DATA_ROOT/cache/corepack" "$DATA_ROOT/cache/uv" \
 		"$DATA_ROOT/uv/tools" "$DATA_ROOT/uv/python" "$DATA_ROOT/bin" "$DATA_ROOT/pi" "$DATA_ROOT/data" "$DATA_ROOT/config" "$DATA_ROOT/tmp" || return 1
