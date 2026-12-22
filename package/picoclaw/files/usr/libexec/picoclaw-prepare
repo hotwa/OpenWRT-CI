@@ -15,9 +15,11 @@ PROC_MOUNTS="${PICOCLAW_PROC_MOUNTS:-/proc/mounts}"
 ETC_DIR="${PICOCLAW_ETC_DIR:-/etc}"
 ROOT_HOME="${PICOCLAW_ROOT_HOME:-/root}"
 TEMPLATE="${PICOCLAW_TEMPLATE:-/usr/share/picoclaw/config.template.json}"
+AGENTS_TEMPLATE="${PICOCLAW_AGENTS_TEMPLATE:-/usr/share/picoclaw/workspace/AGENTS.md}"
 MOUNT_WAIT="${PICOCLAW_MOUNT_WAIT:-30}"
 HOME_DIR="${PICOCLAW_HOME:-$DATA_ROOT/agents/picoclaw}"
 CONF_FILE="${PICOCLAW_CONFIG:-$HOME_DIR/config/config.json}"
+AGENTS_FILE="${PICOCLAW_AGENTS_FILE:-$HOME_DIR/workspace/AGENTS.md}"
 DEFAULT_UID="${PICOCLAW_DEFAULT_UID:-65530}"
 MODE="${1:-full}"
 
@@ -117,6 +119,23 @@ if [ ! -e "$CONF_FILE" ]; then
 		mv "$tmp" "$CONF_FILE"
 		log "created default fail-closed config at $CONF_FILE"
 	fi
+fi
+
+if [ ! -e "$AGENTS_FILE" ] && [ ! -L "$AGENTS_FILE" ] && [ -f "$AGENTS_TEMPLATE" ]; then
+	mkdir -p "${AGENTS_FILE%/*}" || exit 1
+	tmp_ag="$AGENTS_FILE.tmp.$$"
+	umask 077
+	cp "$AGENTS_TEMPLATE" "$tmp_ag" || { rm -f "$tmp_ag"; exit 1; }
+	chmod 0600 "$tmp_ag"
+	chown "$OWNER_SPEC" "$tmp_ag"
+	if [ -e "$AGENTS_FILE" ] || [ -L "$AGENTS_FILE" ]; then
+		rm -f "$tmp_ag"
+	else
+		mv "$tmp_ag" "$AGENTS_FILE"
+		log "seeded default workspace guide at $AGENTS_FILE"
+	fi
+elif [ -L "$AGENTS_FILE" ]; then
+	log "warning: $AGENTS_FILE is a symlink; leaving untouched"
 fi
 
 # Tighten permissions of sensitive existing files without modifying content.

@@ -40,6 +40,11 @@ grep -q '"code"' "$PATCH"
 grep -q 'isSensitiveUCIValue' "$PATCH"
 grep -q '0o600' "$PATCH"
 grep -q 'os.Remove(snapshot)' "$PATCH"
+PATCH2="$PKG/patches/002-ubus-list-not-found-empty.patch"
+[ -f "$PATCH2" ]
+grep -q 'func ubusList(' "$PATCH2"
+grep -q 'exitErr.ExitCode() == 4' "$PATCH2"
+grep -q 'TestUbusListEmptyOnNotFoundPrefix' "$PATCH2"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -163,6 +168,7 @@ if [ -f /tmp/pico-upstream/tarballs/openwrt-mcp-v0.5.0.tar.gz ]; then
   mkdir -p "$TMP/src"
   tar -xzf /tmp/pico-upstream/tarballs/openwrt-mcp-v0.5.0.tar.gz -C "$TMP/src"
   patch -p1 -i "$PATCH" -d "$TMP/src/openwrt-mcp-0.5.0" >/dev/null
+  patch -p1 -i "$PATCH2" -d "$TMP/src/openwrt-mcp-0.5.0" >/dev/null
   if [ -x /tmp/go1.26/go/bin/go ]; then
     (cd "$TMP/src/openwrt-mcp-0.5.0" && /tmp/go1.26/go/bin/go test ./...)
   fi

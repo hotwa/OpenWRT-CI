@@ -1,0 +1,119 @@
+diff --git a/tools.go b/tools.go
+index 15ccefa..3b4277e 100644
+--- a/tools.go
++++ b/tools.go
+@@ -4,6 +4,7 @@ import (
+ 	"bytes"
+ 	"context"
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"os/exec"
+ 	"strings"
+@@ -187,6 +188,28 @@ func uciGet(ctx context.Context, in uciGetIn) (string, string, error) {
+ 	return out, "read " + sel, err
+ }
+ 
++// ubusList runs `ubus -v list [filter]`. On OpenWrt, passing a prefix filter
++// that matches no registered object exits with status 4 (UBUS_STATUS_NOT_FOUND)
++// and prints "Command failed: Not found". Treat that specific case as an empty
++// listing rather than a tool error while keeping real failures intact.
++func ubusList(ctx context.Context, in ubusListIn) (string, string, error) {
++	argv := []string{"ubus", "-v", "list"}
++	if in.Filter != "" {
++		argv = append(argv, in.Filter)
++	}
++	out, err := run(ctx, defaultCmdTimeout, argv...)
++	if err != nil && in.Filter != "" && ctx.Err() == nil {
++		var exitErr *exec.ExitError
++		if errors.As(err, &exitErr) && exitErr.ExitCode() == 4 {
++			lower := strings.ToLower(strings.TrimSpace(out))
++			if lower == "" || strings.Contains(lower, "not found") {
++				return "", "listed ubus objects (no match)", nil
++			}
++		}
++	}
++	return out, "listed ubus objects", err
++}
++
+ // ubusCall is the ubus_call handler. It is a named function rather than a closure so a test
+ // can assert that the reply really is pruned on the way out -- deleting the pruneUbusJSON
+ // call here has to break something, or the pruner's own unit tests prove nothing about
+@@ -314,14 +337,7 @@ func (s *Server) newServerForClient(client string) *mcp.Server {
+ 			"call it first to learn what this router can actually do, rather than assuming a fixed catalogue. "+
+ 			"Always permitted (introspection only, returns no configuration data).",
+ 		func(in ubusListIn) []string { return nil },
+-		func(ctx context.Context, in ubusListIn) (string, string, error) {
+-			argv := []string{"ubus", "-v", "list"}
+-			if in.Filter != "" {
+-				argv = append(argv, in.Filter)
+-			}
+-			out, err := run(ctx, defaultCmdTimeout, argv...)
+-			return out, "listed ubus objects", err
+-		})
++		ubusList)
+ 
+ 	addTool(s, srv, client, "ubus_call",
+ 		"Call any ubus method on the router. This is the main tool -- netifd, wireless, dnsmasq, "+
+diff --git a/tools_test.go b/tools_test.go
+index 73a3c59..9df433c 100644
+--- a/tools_test.go
++++ b/tools_test.go
+@@ -257,3 +257,57 @@ func TestTextResultLeavesNormalOutputAlone(t *testing.T) {
+ 		t.Errorf("normal output altered: %q", got)
+ 	}
+ }
++
++func TestUbusListEmptyOnNotFoundPrefix(t *testing.T) {
++	dir := t.TempDir()
++	fakeUbus := filepath.Join(dir, "ubus")
++	script := `#!/bin/sh
++case "${FAKE_MODE:-ok}" in
++  notfound)
++    echo "Command failed: Not found" >&2
++    exit 4
++    ;;
++  exit4_other)
++    echo "Command failed: Unexpected error" >&2
++    exit 4
++    ;;
++  err)
++    echo "Failed to connect to ubus" >&2
++    exit 1
++    ;;
++  *)
++    printf "'network.interface' @deadbeef\n"
++    ;;
++esac
++`
++	if err := os.WriteFile(fakeUbus, []byte(script), 0o755); err != nil {
++		t.Fatal(err)
++	}
++	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
++
++	t.Setenv("FAKE_MODE", "ok")
++	out, _, err := ubusList(context.Background(), ubusListIn{Filter: "network"})
++	if err != nil || !strings.Contains(out, "network.interface") {
++		t.Fatalf("expected match output, got out=%q err=%v", out, err)
++	}
++
++	t.Setenv("FAKE_MODE", "notfound")
++	out, summary, err := ubusList(context.Background(), ubusListIn{Filter: "nonexistent."})
++	if err != nil || out != "" || !strings.Contains(summary, "no match") {
++		t.Fatalf("expected empty success for unmatched prefix, got out=%q summary=%q err=%v", out, summary, err)
++	}
++
++	if _, _, err := ubusList(context.Background(), ubusListIn{}); err == nil {
++		t.Fatal("expected exit 4 without filter to remain an error")
++	}
++
++	t.Setenv("FAKE_MODE", "exit4_other")
++	if _, _, err := ubusList(context.Background(), ubusListIn{Filter: "nonexistent."}); err == nil {
++		t.Fatal("expected exit 4 with non-not-found stderr to remain an error")
++	}
++
++	t.Setenv("FAKE_MODE", "err")
++	if _, _, err := ubusList(context.Background(), ubusListIn{Filter: "network"}); err == nil {
++		t.Fatal("expected exit 1 with filter to remain an error")
++	}
++}
