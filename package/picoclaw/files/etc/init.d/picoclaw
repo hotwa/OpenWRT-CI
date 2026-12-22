@@ -1,5 +1,8 @@
 #!/bin/sh /etc/rc.common
 
+# containerd-test (START=95) starts containerd, whose restart policy restores
+# restart:always containers such as Magpie before this service (START=99).
+# picoclaw-magpie-sync performs a bounded nerdctl/HTTP wait and is fail-closed.
 START=99
 STOP=10
 USE_PROCD=1
@@ -28,12 +31,19 @@ wait_data_ready() {
 
 start_service() {
 	local home conf host port model has_provider auto_sync magpie_url
+	local magpie_container magpie_wait magpie_default
 	home="$(cfg home '/data/agents/picoclaw')"
 	conf="$(cfg config "$home/config/config.json")"
 	host="$(cfg gateway_host '127.0.0.1')"
 	port="$(cfg gateway_port '18790')"
 	auto_sync="$(cfg auto_magpie_sync '1')"
 	magpie_url="$(cfg magpie_url 'http://127.0.0.1:3425/v1')"
+	magpie_container="$(cfg magpie_container 'magpie')"
+	magpie_wait="$(cfg magpie_wait_seconds '30')"
+	magpie_default="$(cfg magpie_default_model 'auto-server')"
+
+	case "$magpie_wait" in ''|*[!0-9]*) magpie_wait=30 ;; esac
+	[ -n "$magpie_default" ] || magpie_default="auto-server"
 
 	case "$host" in
 		127.0.0.1|localhost) host="127.0.0.1" ;;
@@ -46,9 +56,23 @@ start_service() {
 		return 0
 	}
 
-	if [ "$auto_sync" = "1" ] && [ -x /usr/libexec/picoclaw-magpie-sync ]; then
-		PICOCLAW_HOME="$home" PICOCLAW_CONFIG="$conf" PICOCLAW_MAGPIE_URL="$magpie_url" \
-			/usr/libexec/picoclaw-magpie-sync || true
+	if [ "$auto_sync" = "1" ]; then
+		if [ ! -x /usr/libexec/picoclaw-magpie-sync ]; then
+			log "auto_magpie_sync=1 but /usr/libexec/picoclaw-magpie-sync is missing; fail-closed (not starting)"
+			return 0
+		fi
+		# Fail-closed: if nerdctl cannot identify the Magpie container, or the
+		# container's /v1/models yields no usable model ID/config refresh, do
+		# not start PicoClaw with a stale or empty provider.
+		if ! PICOCLAW_HOME="$home" PICOCLAW_CONFIG="$conf" \
+			PICOCLAW_MAGPIE_URL="$magpie_url" \
+			PICOCLAW_MAGPIE_CONTAINER="$magpie_container" \
+			PICOCLAW_MAGPIE_WAIT_SECONDS="$magpie_wait" \
+			PICOCLAW_MAGPIE_DEFAULT_MODEL="$magpie_default" \
+			/usr/libexec/picoclaw-magpie-sync; then
+			log "Magpie container/model sync failed; fail-closed (not starting)"
+			return 0
+		fi
 	fi
 
 	# Handle clean-/data first boot where openwrt-mcp (START=95) ran before

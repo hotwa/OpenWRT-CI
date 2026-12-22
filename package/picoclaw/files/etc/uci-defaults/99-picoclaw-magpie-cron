@@ -1,0 +1,27 @@
+#!/bin/sh
+# Install/refresh the periodic PicoClaw Magpie model-list sync cron entry.
+# Safe to run on every sysupgrade; uses the same lock as other managed writers.
+set -eu
+
+CRONTAB_FILE="${CRONTAB_FILE:-/etc/crontabs/root}"
+CRON_INIT="${CRON_INIT:-/etc/init.d/cron}"
+LOCK_FILE="${LOCK_FILE:-/var/lock/root-crontab}"
+MARKER="#picoclaw-magpie-sync"
+SYNC_BIN="${PICOCLAW_MAGPIE_SYNC_BIN:-/usr/libexec/picoclaw-magpie-sync}"
+
+[ -x "$SYNC_BIN" ] || exit 0
+
+mkdir -p "${CRONTAB_FILE%/*}" 2>/dev/null || true
+touch "$CRONTAB_FILE"
+if command -v lock >/dev/null 2>&1; then
+	lock "$LOCK_FILE" 2>/dev/null || true
+	trap 'lock -u "$LOCK_FILE" 2>/dev/null || true' EXIT HUP INT TERM
+fi
+
+tmp="$(mktemp "${CRONTAB_FILE%/*}/.picoclaw-magpie-cron.XXXXXX")"
+sed "/${MARKER}$/d" "$CRONTAB_FILE" > "$tmp"
+printf '%s\n' "*/5 * * * * $SYNC_BIN >/dev/null 2>&1 ${MARKER}" >> "$tmp"
+chmod 600 "$tmp"
+mv "$tmp" "$CRONTAB_FILE"
+[ -x "$CRON_INIT" ] && "$CRON_INIT" reload >/dev/null 2>&1 || true
+exit 0

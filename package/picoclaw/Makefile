@@ -66,6 +66,9 @@ define Package/picoclaw/install
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_CONF) ./files/etc/config/picoclaw $(1)/etc/config/picoclaw
 
+	$(INSTALL_DIR) $(1)/etc/uci-defaults
+	$(INSTALL_BIN) ./files/etc/uci-defaults/99-picoclaw-magpie-cron $(1)/etc/uci-defaults/99-picoclaw-magpie-cron
+
 	$(INSTALL_DIR) $(1)/etc/profile.d
 	$(INSTALL_DATA) ./files/etc/profile.d/26-picoclaw.sh $(1)/etc/profile.d/26-picoclaw.sh
 

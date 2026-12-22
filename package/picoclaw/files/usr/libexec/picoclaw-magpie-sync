@@ -1,12 +1,18 @@
 #!/bin/sh
-# Idempotent incremental sync from a loopback Magpie /v1/models endpoint into
-# PicoClaw's model_list using the non-secret placeholder key 'local-no-key'.
+# Idempotent incremental sync from the local Magpie container's /v1/models
+# endpoint into PicoClaw's model_list, using the non-secret placeholder key
+# 'local-no-key'.  This script is fail-closed: callers must not start PicoClaw
+# when Magpie's nerdctl container cannot be identified or yields no usable
+# model IDs, because starting with a stale/empty provider is worse than not
+# starting at all.
 #  - refuses non-loopback Magpie URLs
 #  - refuses unmounted /data or symlinked config files
+#  - requires the local Magpie container to be listed by nerdctl
+#  - refuses to start with stale config if /v1/models is unreachable/invalid
 #  - acquires shared lock /var/run/picoclaw-config.lock (with stale PID reclaim)
 #  - never overwrites existing model entries or API keys
-#  - sets agents.defaults.model_name to 'magpie-automodel' (or first synced
-#    model) only when model_name is currently empty
+#  - prefers 'auto-server' as the default provider/model, falling back to
+#    group/automodel, then the first advertised model
 set -eu
 
 DATA_ROOT="${PICOCLAW_DATA_ROOT:-/data}"
@@ -16,6 +22,12 @@ HOME_DIR="${PICOCLAW_HOME:-$DATA_ROOT/agents/picoclaw}"
 CONF_FILE="${PICOCLAW_CONFIG:-$HOME_DIR/config/config.json}"
 PICOCLAW_BIN="${PICOCLAW_BIN:-/usr/bin/picoclaw}"
 MAGPIE_URL="${PICOCLAW_MAGPIE_URL:-http://127.0.0.1:3425/v1}"
+MAGPIE_CONTAINER="${PICOCLAW_MAGPIE_CONTAINER:-magpie}"
+NERDCTL_BIN="${PICOCLAW_NERDCTL_BIN:-/usr/bin/nerdctl}"
+NERDCTL_ADDRESS="${PICOCLAW_NERDCTL_ADDRESS:-/run/containerd/containerd.sock}"
+NERDCTL_NAMESPACE="${PICOCLAW_NERDCTL_NAMESPACE:-default}"
+MAGPIE_WAIT_SECONDS="${PICOCLAW_MAGPIE_WAIT_SECONDS:-0}"
+DEFAULT_MODEL_ID="${PICOCLAW_MAGPIE_DEFAULT_MODEL:-auto-server}"
 CURL_BIN="${PICOCLAW_CURL_BIN:-curl}"
 DEFAULT_UID="${PICOCLAW_DEFAULT_UID:-65530}"
 LOCK_DIR="${PICOCLAW_CONFIG_LOCK:-/var/run/picoclaw-config.lock}"
@@ -26,16 +38,113 @@ export PATH
 
 log() { logger -t picoclaw-magpie-sync "$*" 2>/dev/null || true; }
 
+fail_closed() {
+	log "fail-closed: $*"
+	exit 1
+}
+
 case "$MAGPIE_URL" in
 	http://127.0.0.1:*|http://localhost:*) ;;
 	*)
-		log "refusing non-loopback magpie_url: $MAGPIE_URL"
-		exit 1
+		fail_closed "refusing non-loopback magpie_url: $MAGPIE_URL"
 		;;
+esac
+
+case "$MAGPIE_WAIT_SECONDS" in
+	''|*[!0-9]*) MAGPIE_WAIT_SECONDS=0 ;;
 esac
 
 data_mounted() {
 	awk -v target="$DATA_ROOT" '$2 == target && $1 ~ /^\/dev\// && $3 ~ /^(ext4|f2fs)$/ { found = 1 } END { exit !found }' "$PROC_MOUNTS" 2>/dev/null
+}
+
+data_mounted || fail_closed "data partition not mounted: $DATA_ROOT"
+[ -f "$CONF_FILE" ] && [ ! -L "$CONF_FILE" ] || fail_closed "config missing or symlinked: $CONF_FILE"
+[ -x "$PICOCLAW_BIN" ] || fail_closed "picoclaw binary missing: $PICOCLAW_BIN"
+
+# Resolve nerdctl.  Firmware installs it at /usr/bin/nerdctl; tests and
+# alternative images may provide a PATH-resolved binary.
+if [ ! -x "$NERDCTL_BIN" ]; then
+	if resolved_bin="$(command -v "$NERDCTL_BIN" 2>/dev/null)" && [ -n "$resolved_bin" ]; then
+		NERDCTL_BIN="$resolved_bin"
+	fi
+fi
+[ -x "$NERDCTL_BIN" ] || fail_closed "nerdctl binary missing: $NERDCTL_BIN"
+
+if ! command -v "$CURL_BIN" >/dev/null 2>&1; then
+	fail_closed "curl binary missing: $CURL_BIN"
+fi
+
+models_url="${MAGPIE_URL%/}/models"
+
+container_running() {
+	listing_rc=0
+	listing="$("$NERDCTL_BIN" --address "$NERDCTL_ADDRESS" --namespace "$NERDCTL_NAMESPACE" ps --format '{{.Names}}' 2>/dev/null)" || listing_rc=$?
+	[ "$listing_rc" -eq 0 ] || return 2
+	names="$(printf '%s\n' "$listing" | tr -d '\r' | sed 's|^/||')"
+	if printf '%s\n' "$names" | grep -Fxq "$MAGPIE_CONTAINER"; then
+		return 0
+	fi
+	# Compose without an explicit container_name produces names such as
+	# magpie-magpie-1.  When using the default lookup name, accept a unique
+	# magpie-* match as well; an explicit magpie_container remains exact.
+	if [ "$MAGPIE_CONTAINER" = "magpie" ]; then
+		detected="$(printf '%s\n' "$names" | grep -Ei '(^|[-_])magpie($|[-_])' | head -n 1 || true)"
+		[ -n "$detected" ] && return 0
+	fi
+	return 1
+}
+
+probe_once() {
+	probe_fail_reason=""
+	container_rc=0
+	container_running || container_rc=$?
+	if [ "$container_rc" -eq 2 ]; then
+		probe_fail_reason="nerdctl ps failed (containerd socket or runtime not ready)"
+		return 1
+	elif [ "$container_rc" -ne 0 ]; then
+		probe_fail_reason="Magpie container '$MAGPIE_CONTAINER' is not running"
+		return 1
+	fi
+	models_json="$("$CURL_BIN" -fsS --max-time 3 "$models_url" 2>/dev/null || true)"
+	if [ -z "$models_json" ]; then
+		probe_fail_reason="Magpie endpoint unreachable at $models_url"
+		return 1
+	fi
+	return 0
+}
+
+# Wait for containerd's restart-policy recovery (containerd-test START=95)
+# to bring the Magpie container up before PicoClaw (START=99) starts.
+waited=0
+waited_logged=0
+while :; do
+	if probe_once; then
+		break
+	fi
+	if [ "$MAGPIE_WAIT_SECONDS" -le 0 ]; then
+		fail_closed "$probe_fail_reason"
+	fi
+	if [ "$waited" -ge "$MAGPIE_WAIT_SECONDS" ]; then
+		fail_closed "$probe_fail_reason after ${MAGPIE_WAIT_SECONDS}s wait"
+	fi
+	if [ "$waited_logged" -eq 0 ]; then
+		log "waiting up to ${MAGPIE_WAIT_SECONDS}s for Magpie: $probe_fail_reason"
+		waited_logged=1
+	fi
+	sleep 2
+	waited=$((waited + 2))
+done
+
+harden_config() {
+	OWNER_SPEC="$(awk -F: '$1 == "picoclaw" { print $3 ":" $4; exit }' "$ETC_DIR/passwd" 2>/dev/null || true)"
+	[ -n "$OWNER_SPEC" ] || OWNER_SPEC="${DEFAULT_UID}:${DEFAULT_UID}"
+	for f in "$CONF_FILE" "${CONF_FILE%/*}/.security.yml"; do
+		if [ -f "$f" ] && [ ! -L "$f" ]; then
+			chmod 0600 "$f" 2>/dev/null || true
+			chown "$OWNER_SPEC" "$f" 2>/dev/null || true
+		fi
+	done
 }
 
 acquire_lock() {
@@ -55,101 +164,166 @@ acquire_lock() {
 					;;
 			esac
 		fi
-		[ "$waited" -ge "$LOCK_WAIT" ] && { log "config lock busy after ${LOCK_WAIT}s; skipping sync"; return 1; }
+		[ "$waited" -ge "$LOCK_WAIT" ] && { log "config lock busy after ${LOCK_WAIT}s"; return 1; }
 		sleep 1
 		waited=$((waited + 1))
 	done
 	printf '%s\n' "$$" > "$LOCK_DIR/pid"
-	trap 'rm -rf "$LOCK_DIR"' EXIT INT TERM
 }
 
-data_mounted || { log "data partition not mounted; skipping magpie sync"; exit 0; }
-[ -f "$CONF_FILE" ] && [ ! -L "$CONF_FILE" ] || { log "config missing or symlinked: $CONF_FILE"; exit 0; }
-[ -x "$PICOCLAW_BIN" ] || { log "picoclaw binary missing: $PICOCLAW_BIN"; exit 0; }
-
-models_url="${MAGPIE_URL%/}/models"
-models_json="$("$CURL_BIN" -fsS --max-time 3 "$models_url" 2>/dev/null || true)"
-[ -n "$models_json" ] || { log "magpie endpoint unreachable at $models_url; skipping sync"; exit 0; }
-
-acquire_lock || exit 0
+acquire_lock || fail_closed "could not acquire config lock"
+trap 'harden_config; rm -rf "$LOCK_DIR"' EXIT INT TERM
 
 if command -v node >/dev/null 2>&1; then
+	parse_rc=0
 	model_ids="$(printf '%s' "$models_json" | node -e '
 const fs = require("fs");
 try {
   const d = JSON.parse(fs.readFileSync(0, "utf8"));
-  for (const m of (d.data || [])) {
-    if (m && typeof m.id === "string" && /^[A-Za-z0-9._:/-]+$/.test(m.id)) console.log(m.id);
+  const data = Array.isArray(d && d.data) ? d.data : [];
+  const seen = new Set();
+  for (const m of data) {
+    if (m && typeof m.id === "string" && /^[A-Za-z0-9._:/-]+$/.test(m.id) && !seen.has(m.id)) {
+      seen.add(m.id);
+      console.log(m.id);
+    }
   }
 } catch (_) { process.exit(1); }
-' 2>/dev/null || true)"
+' 2>/dev/null)" || parse_rc=$?
+	[ "$parse_rc" -eq 0 ] || fail_closed "Magpie returned invalid JSON from $models_url"
+
+	existing_rc=0
 	existing_info="$(node -e '
 const fs = require("fs");
-const d = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-const def = (d.agents && d.agents.defaults && d.agents.defaults.model_name) || "";
-const models = (d.model_list || []).map(x => x && x.model).filter(Boolean);
-console.log("DEFAULT=" + def);
-for (const m of models) console.log("HAS=" + m);
-' "$CONF_FILE" 2>/dev/null || true)"
+try {
+  const d = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const def = (d.agents && d.agents.defaults && typeof d.agents.defaults.model_name === "string") ? d.agents.defaults.model_name : "";
+  console.log("DEFAULT=" + def);
+  const list = Array.isArray(d.model_list) ? d.model_list : [];
+  for (const x of list) {
+    if (x && typeof x.model === "string" && typeof x.model_name === "string") {
+      console.log("HAS=" + x.model + "\t" + x.model_name);
+    }
+  }
+} catch (_) { process.exit(1); }
+' "$CONF_FILE" 2>/dev/null)" || existing_rc=$?
+	[ "$existing_rc" -eq 0 ] || fail_closed "cannot parse config: $CONF_FILE"
 elif command -v jq >/dev/null 2>&1; then
-	model_ids="$(printf '%s' "$models_json" | jq -r '.data[]?.id // empty | select(test("^[A-Za-z0-9._:/-]+$"))' 2>/dev/null || true)"
+	parse_rc=0
+	model_ids="$(printf '%s' "$models_json" | jq -r '.data[]?.id // empty | select(test("^[A-Za-z0-9._:/-]+$"))' 2>/dev/null)" || parse_rc=$?
+	[ "$parse_rc" -eq 0 ] || fail_closed "Magpie returned invalid JSON from $models_url"
+	model_ids="$(printf '%s\n' "$model_ids" | awk 'NF && !seen[$0]++')"
+
+	existing_rc=0
 	existing_info="$(
-		printf 'DEFAULT=%s\n' "$(jq -r '.agents.defaults.model_name // ""' "$CONF_FILE" 2>/dev/null || true)"
-		jq -r '.model_list[]?.model // empty | "HAS=" + .' "$CONF_FILE" 2>/dev/null || true
-	)"
+		default_line="$(jq -r '.agents.defaults.model_name // ""' "$CONF_FILE" 2>/dev/null)" || exit 1
+		printf 'DEFAULT=%s\n' "$default_line"
+		jq -r '.model_list[]? | select(.model and .model_name) | "HAS=" + .model + "\t" + .model_name' "$CONF_FILE" 2>/dev/null || exit 1
+	)" || existing_rc=$?
+	[ "$existing_rc" -eq 0 ] || fail_closed "cannot parse config: $CONF_FILE"
 else
-	log "neither node nor jq available; skipping magpie sync"
-	exit 0
+	fail_closed "neither node nor jq available for JSON parsing"
 fi
 
-[ -n "$model_ids" ] || { log "magpie returned no valid model ids; skipping sync"; exit 0; }
+[ -n "$model_ids" ] || fail_closed "Magpie returned no valid model ids"
+
+existing_alias_for_model() {
+	printf '%s\n' "$existing_info" | awk -F '\t' -v target="HAS=$1" '$1 == target { print $2; exit }'
+}
+
+new_alias_for_model() {
+	case "$1" in
+		auto-server) printf '%s' "auto-server" ;;
+		group/automodel) printf '%s' "magpie-automodel" ;;
+		*) printf 'magpie-%s' "$(printf '%s' "$1" | tr '/:' '--' | sed 's/^group-//')" ;;
+	esac
+}
 
 orig_default="$(printf '%s\n' "$existing_info" | sed -n 's/^DEFAULT=//p' | head -n 1)"
-added=0
-first_alias=""
-has_automodel=0
+preferred_listed=0
+if printf '%s\n' "$model_ids" | grep -Fxq "$DEFAULT_MODEL_ID"; then
+	preferred_listed=1
+fi
 
-export PICOCLAW_HOME="$HOME_DIR"
-export PICOCLAW_CONFIG="$CONF_FILE"
+added=0
+failed_adds=0
+preferred_alias=""
+automodel_alias=""
+first_alias=""
 
 while IFS= read -r mid; do
 	[ -n "$mid" ] || continue
-	if printf '%s\n' "$existing_info" | grep -qxF "HAS=$mid"; then
-		[ "$mid" = "group/automodel" ] && has_automodel=1
-		continue
+	existing_alias="$(existing_alias_for_model "$mid")"
+	alias_name="$existing_alias"
+	usable=1
+	if [ -z "$existing_alias" ]; then
+		alias_name="$(new_alias_for_model "$mid")"
+		if "$PICOCLAW_BIN" --no-color model add \
+			-b "$MAGPIE_URL" \
+			-k local-no-key \
+			-m "$mid" \
+			-n "$alias_name" >/dev/null 2>&1; then
+			added=$((added + 1))
+		else
+			failed_adds=$((failed_adds + 1))
+			log "warning: failed to add model '$mid' as '$alias_name'"
+			usable=0
+		fi
 	fi
-	alias_name="magpie-$(printf '%s' "$mid" | tr '/:' '--' | sed 's/^group-//')"
-	[ "$mid" = "group/automodel" ] && alias_name="magpie-automodel"
-	if "$PICOCLAW_BIN" --no-color model add \
-		-b "$MAGPIE_URL" \
-		-k local-no-key \
-		-m "$mid" \
-		-n "$alias_name" >/dev/null 2>&1; then
-		added=$((added + 1))
+	if [ "$usable" -eq 1 ]; then
 		[ -z "$first_alias" ] && first_alias="$alias_name"
-		[ "$mid" = "group/automodel" ] && has_automodel=1
+		[ "$mid" = "$DEFAULT_MODEL_ID" ] && preferred_alias="$alias_name"
+		[ "$mid" = "group/automodel" ] && automodel_alias="$alias_name"
 	fi
 done <<EOF
 $model_ids
 EOF
 
-if [ "$added" -gt 0 ]; then
-	if [ -n "$orig_default" ]; then
-		"$PICOCLAW_BIN" --no-color model "$orig_default" >/dev/null 2>&1 || true
-	elif [ "$has_automodel" -eq 1 ]; then
-		"$PICOCLAW_BIN" --no-color model magpie-automodel >/dev/null 2>&1 || true
-	elif [ -n "$first_alias" ]; then
-		"$PICOCLAW_BIN" --no-color model "$first_alias" >/dev/null 2>&1 || true
-	fi
-	log "synced $added new model(s) from $MAGPIE_URL"
+if [ "$preferred_listed" -eq 1 ] && [ -z "$preferred_alias" ]; then
+	fail_closed "failed to configure preferred Magpie model '$DEFAULT_MODEL_ID'"
 fi
 
-OWNER_SPEC="$(awk -F: '$1 == "picoclaw" { print $3 ":" $4; exit }' "$ETC_DIR/passwd" 2>/dev/null || true)"
-[ -n "$OWNER_SPEC" ] || OWNER_SPEC="${DEFAULT_UID}:${DEFAULT_UID}"
-for f in "$CONF_FILE" "${CONF_FILE%/*}/.security.yml"; do
-	if [ -f "$f" ] && [ ! -L "$f" ]; then
-		chmod 0600 "$f" 2>/dev/null || true
-		chown "$OWNER_SPEC" "$f" 2>/dev/null || true
+target=""
+if [ -n "$preferred_alias" ]; then
+	target="$preferred_alias"
+elif [ -n "$automodel_alias" ]; then
+	target="$automodel_alias"
+elif [ -n "$first_alias" ]; then
+	target="$first_alias"
+fi
+[ -n "$target" ] || fail_closed "no usable Magpie model configured (added=$added failed=$failed_adds)"
+
+if [ "$preferred_listed" -eq 0 ]; then
+	log "preferred model '$DEFAULT_MODEL_ID' not advertised; using fallback default '$target'"
+fi
+
+# picoclaw model add makes every newly added model the default; always restore
+# the desired Magpie default afterwards (and enforce it on periodic refreshes).
+if [ "$added" -gt 0 ] || [ "$orig_default" != "$target" ]; then
+	if ! "$PICOCLAW_BIN" --no-color model "$target" >/dev/null 2>&1; then
+		fail_closed "failed to set default model '$target'"
 	fi
-done
+fi
+
+verify_rc=0
+if command -v node >/dev/null 2>&1; then
+	node -e '
+const fs = require("fs");
+try {
+  const d = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const target = process.argv[2];
+  const def = d.agents && d.agents.defaults && d.agents.defaults.model_name;
+  const list = Array.isArray(d.model_list) ? d.model_list : [];
+  const has = list.some(function (x) { return x && x.model_name === target; });
+  if (def !== target || !has) process.exit(1);
+} catch (_) { process.exit(1); }
+' "$CONF_FILE" "$target" >/dev/null 2>&1 || verify_rc=$?
+else
+	jq -e --arg t "$target" '(.agents.defaults.model_name == $t) and ([.model_list[]? | select(.model_name == $t)] | length > 0)' "$CONF_FILE" >/dev/null 2>&1 || verify_rc=$?
+fi
+[ "$verify_rc" -eq 0 ] || fail_closed "config verification failed: default '$target' not persisted"
+
+if [ "$added" -gt 0 ] || [ "$orig_default" != "$target" ]; then
+	log "synced $added new model(s) from $MAGPIE_URL; default=$target"
+fi
 exit 0
