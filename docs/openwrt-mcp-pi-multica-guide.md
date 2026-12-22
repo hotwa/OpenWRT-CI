@@ -131,12 +131,16 @@ curl -fsS -X POST http://127.0.0.1:8730/mcp \
 
 ### PicoClaw 持久化与 Magpie 自动同步
 - 运行账户默认 UID/GID 为 **`65530`**（避免与 Magpie 容器 `nonroot` `65532` 冲突）。
-- 已有旧实机（例如此前使用 `65532` 的安装）升级前可执行：
+- `sysupgrade -c` 会保留旧 overlay 的 `/etc/passwd`、`/etc/group`；`picoclaw-prepare` 启动时若发现旧的 `65532` 账户，会自动改写为 `65530` 并递归改属主 `/data/agents/picoclaw`（幂等，仅迁移一次）。手工迁移等价于：
   ```sh
+  /etc/init.d/picoclaw stop
+  sed -i 's/^picoclaw:x:65532:65532:/picoclaw:x:65530:65530:/' /etc/passwd
+  sed -i 's/^picoclaw:x:65532:/picoclaw:x:65530:/' /etc/group
   chown -R 65530:65530 /data/agents/picoclaw
+  /etc/init.d/picoclaw start
   ```
 - `picoclaw-prepare` 在确认 `/data` 挂载后幂等维护兼容软链 `/root/.picoclaw -> /data/agents/picoclaw`（不覆盖已有普通目录）；交互式 shell 通过 `/etc/profile.d/26-picoclaw.sh` 在 `/data` 持久化契约生效时自动导出 `PICOCLAW_HOME` 与 `PICOCLAW_CONFIG`。
-- `picoclaw-magpie-sync`（默认 `option auto_magpie_sync '1'`）：仅接受回环 `http://127.0.0.1:3425/v1`，先用 nerdctl 检查本机 Magpie 容器（默认 `magpie`，`option magpie_container`）处于运行状态，再探测 `/v1/models` 并增量补齐缺失模型（占位 key `local-no-key`）。默认模型优先设为 `auto-server`（`option magpie_default_model`；若未广播则依次回退 `group/automodel`、首个模型），每次定时刷新都会把默认模型校正回该值。容器不存在、nerdctl 失败、`/v1/models` 不可达/非法或无有效 model id 时脚本返回非零，`/etc/init.d/picoclaw` 会 fail-closed 拒绝启动；服务启动时最多等待 `option magpie_wait_seconds`（默认 30 秒），用于等待 `containerd-test`（`START=95`，早于 PicoClaw `START=99`）经 containerd restart policy 恢复 Magpie 容器（Compose 服务需设置 `restart: always`）。`/etc/uci-defaults/99-picoclaw-magpie-cron` 会幂等维护 `*/5 * * * * /usr/libexec/picoclaw-magpie-sync` 定时刷新任务；同步与 `openwrt-mcp-bootstrap` 共享 `/var/run/picoclaw-config.lock` 锁（含过期 PID 回收），避免并发覆盖 `config.json`。
+- `picoclaw-magpie-sync`（默认 `option auto_magpie_sync '1'`）：仅接受回环 `http://127.0.0.1:3425/v1`，先用 nerdctl 检查本机 Magpie 容器（默认 `magpie`，`option magpie_container`）处于运行状态，再探测 `/v1/models` 并增量补齐缺失模型（占位 key `local-no-key`）。若当前 `agents.defaults.model_name` 仍有效存在于 `model_list` 则保持不变；仅在为空或指向已不存在条目时，优先设为 `group/automodel`（别名 `magpie-automodel`，可通过 `option magpie_default_model` 覆盖；若未广播则回退首个可用模型）。容器不存在、nerdctl 失败、`/v1/models` 不可达/非法或无有效 model id 时脚本返回非零，`/etc/init.d/picoclaw` 会 fail-closed 拒绝启动；服务启动时最多等待 `option magpie_wait_seconds`（默认 30 秒），用于等待 `containerd-test`（`START=95`，早于 PicoClaw `START=99`）经 containerd restart policy 恢复 Magpie 容器（Compose 服务需设置 `restart: always`）。`/etc/uci-defaults/99-picoclaw-magpie-cron` 会幂等维护 `*/5 * * * * /usr/libexec/picoclaw-magpie-sync` 定时刷新任务；同步与 `openwrt-mcp-bootstrap` 共享 `/var/run/picoclaw-config.lock` 锁（含过期 PID 回收），避免并发覆盖 `config.json`。
 
 ### OpenWrt-MCP 首次开机自动配对
 - `openwrt-mcp-bootstrap`（默认 `auto_pair_pi='1'`、`auto_pair_picoclaw='1'`）会等待回环 `127.0.0.1:8730/health`，通过精确 JSON 键检查与 `flag: "wx"` 原子写入为本地 Pi（`pi-local`）和 PicoClaw（`picoclaw`）各自签发独立 Bearer Token（存 `0600`，日志不回显），始终保持 **0 policy** 最小权限（仅 `ubus_list`）。

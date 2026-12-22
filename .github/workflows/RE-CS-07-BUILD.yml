@@ -61,6 +61,7 @@ jobs:
       WRT_COMMIT: 4b2c5b887a231a0ab2f3f26970343cab1b0c2c30
       WRT_SOURCE: VIKINGYFY/immortalwrt
       WRT_BUILD_ONLY: true
+      WRT_ENCRYPT_ARTIFACT: true
       WRT_EXPECTED_DEVICE: jdcloud_re-cs-07
       WRT_REQUIRED_DEVICE: jdcloud_re-cs-07
       WRT_WAN_PROTOCOL: ${{ inputs.WAN_PROTOCOL || 'dhcp' }}

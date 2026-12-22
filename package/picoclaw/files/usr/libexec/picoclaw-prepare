@@ -2,7 +2,8 @@
 # Idempotent boot/service provisioning for PicoClaw.
 #  - refuses to create anything under an unmounted /data (never writes overlay)
 #  - creates the unprivileged picoclaw account (uid/gid 65530 to avoid colliding
-#    with container nonroot uid 65532 used by Magpie)
+#    with container nonroot uid 65532 used by Magpie); a legacy 65532 account
+#    kept by sysupgrade -c from older firmware is migrated and re-owned
 #  - creates 0700 directories and a minimal fail-closed template config only
 #    when no config exists; existing config/security files are never replaced
 #  - maintains the compatibility symlink ${ROOT_HOME}/.picoclaw -> $HOME_DIR
@@ -41,6 +42,22 @@ ensure_account() {
 ensure_account
 [ "$MODE" = "--account-only" ] && exit 0
 
+# Upgrade path: earlier firmware releases created the picoclaw account with
+# uid/gid 65532, which collides with the Magpie container's nonroot uid.
+# sysupgrade -c keeps the old /etc/passwd and /etc/group, so rewrite the
+# account to DEFAULT_UID and re-own the persistent home once /data is mounted.
+LEGACY_ACCOUNT_UID=""
+if [ "$DEFAULT_UID" != "65532" ] && grep -q '^picoclaw:x:65532:' "$ETC_DIR/passwd" 2>/dev/null; then
+	sed -i "s/^picoclaw:x:65532:65532:/picoclaw:x:${DEFAULT_UID}:${DEFAULT_UID}:/" "$ETC_DIR/passwd"
+	sed -i "s/^picoclaw:x:65532:/picoclaw:x:${DEFAULT_UID}:/" "$ETC_DIR/group"
+	if grep -q '^picoclaw:x:65532:' "$ETC_DIR/passwd" 2>/dev/null || grep -q '^picoclaw:x:65532:' "$ETC_DIR/group" 2>/dev/null; then
+		log "failed to migrate legacy picoclaw account from uid 65532 to ${DEFAULT_UID}"
+		exit 1
+	fi
+	LEGACY_ACCOUNT_UID=65532
+	log "migrating legacy picoclaw account from uid 65532 to ${DEFAULT_UID}"
+fi
+
 OWNER_SPEC="$(awk -F: '$1 == "picoclaw" { print $3 ":" $4; exit }' "$ETC_DIR/passwd" 2>/dev/null || true)"
 [ -n "$OWNER_SPEC" ] || OWNER_SPEC="${DEFAULT_UID}:${DEFAULT_UID}"
 
@@ -75,6 +92,13 @@ for rel in "" config workspace workspace/memory workspace/skills workspace/cron 
 	chmod 0700 "$dir" || exit 1
 	chown "$OWNER_SPEC" "$dir" || exit 1
 done
+
+if [ -n "$LEGACY_ACCOUNT_UID" ]; then
+	# Existing sessions, memory and config files still belong to the old uid;
+	# re-own the whole persistent home so the migrated account keeps access.
+	chown -R "$OWNER_SPEC" "$HOME_DIR" || { log "failed to re-own $HOME_DIR after account migration"; exit 1; }
+	log "re-owned $HOME_DIR for migrated picoclaw account ($OWNER_SPEC)"
+fi
 
 mkdir -p "${CONF_FILE%/*}" || exit 1
 chmod 0700 "${CONF_FILE%/*}" || exit 1

@@ -11,8 +11,8 @@
 #  - refuses to start with stale config if /v1/models is unreachable/invalid
 #  - acquires shared lock /var/run/picoclaw-config.lock (with stale PID reclaim)
 #  - never overwrites existing model entries or API keys
-#  - prefers 'auto-server' as the default provider/model, falling back to
-#    group/automodel, then the first advertised model
+#  - keeps an existing valid default model untouched; when empty or dangling,
+#    prefers 'group/automodel', then the first advertised model
 set -eu
 
 DATA_ROOT="${PICOCLAW_DATA_ROOT:-/data}"
@@ -27,7 +27,7 @@ NERDCTL_BIN="${PICOCLAW_NERDCTL_BIN:-/usr/bin/nerdctl}"
 NERDCTL_ADDRESS="${PICOCLAW_NERDCTL_ADDRESS:-/run/containerd/containerd.sock}"
 NERDCTL_NAMESPACE="${PICOCLAW_NERDCTL_NAMESPACE:-default}"
 MAGPIE_WAIT_SECONDS="${PICOCLAW_MAGPIE_WAIT_SECONDS:-0}"
-DEFAULT_MODEL_ID="${PICOCLAW_MAGPIE_DEFAULT_MODEL:-auto-server}"
+DEFAULT_MODEL_ID="${PICOCLAW_MAGPIE_DEFAULT_MODEL:-group/automodel}"
 CURL_BIN="${PICOCLAW_CURL_BIN:-curl}"
 DEFAULT_UID="${PICOCLAW_DEFAULT_UID:-65530}"
 LOCK_DIR="${PICOCLAW_CONFIG_LOCK:-/var/run/picoclaw-config.lock}"
@@ -245,6 +245,14 @@ if printf '%s\n' "$model_ids" | grep -Fxq "$DEFAULT_MODEL_ID"; then
 	preferred_listed=1
 fi
 
+orig_default_valid=0
+if [ -n "$orig_default" ] && printf '%s\n' "$existing_info" | awk -F '\t' -v d="$orig_default" '$1 ~ /^HAS=/ && $2 == d { found = 1 } END { exit !found }'; then
+	orig_default_valid=1
+fi
+
+export PICOCLAW_HOME="$HOME_DIR"
+export PICOCLAW_CONFIG="$CONF_FILE"
+
 added=0
 failed_adds=0
 preferred_alias=""
@@ -284,7 +292,9 @@ if [ "$preferred_listed" -eq 1 ] && [ -z "$preferred_alias" ]; then
 fi
 
 target=""
-if [ -n "$preferred_alias" ]; then
+if [ "$orig_default_valid" -eq 1 ]; then
+	target="$orig_default"
+elif [ -n "$preferred_alias" ]; then
 	target="$preferred_alias"
 elif [ -n "$automodel_alias" ]; then
 	target="$automodel_alias"
@@ -293,12 +303,12 @@ elif [ -n "$first_alias" ]; then
 fi
 [ -n "$target" ] || fail_closed "no usable Magpie model configured (added=$added failed=$failed_adds)"
 
-if [ "$preferred_listed" -eq 0 ]; then
+if [ "$orig_default_valid" -eq 0 ] && [ "$preferred_listed" -eq 0 ]; then
 	log "preferred model '$DEFAULT_MODEL_ID' not advertised; using fallback default '$target'"
 fi
 
-# picoclaw model add makes every newly added model the default; always restore
-# the desired Magpie default afterwards (and enforce it on periodic refreshes).
+# picoclaw model add makes every newly added model the default; restore the
+# preserved valid default (or the preferred fallback when empty/dangling).
 if [ "$added" -gt 0 ] || [ "$orig_default" != "$target" ]; then
 	if ! "$PICOCLAW_BIN" --no-color model "$target" >/dev/null 2>&1; then
 		fail_closed "failed to set default model '$target'"

@@ -227,3 +227,20 @@ zram SwapFree 不计入可用内存。内存不足时在任何镜像测试/刷�
 测试成功后部署脚本核对临时镜像 SHA-256，复用该路径刷写，并重新检查配置
 与升级余量；缺少或不同的临时镜像直接拒绝。RE-SS-01 先前在测试阶段失联，
 此门禁修复针对已证实的工具分配行为，失联本身仍缺设备日志，不能断言 OOM。
+
+### `sysupgrade -c` 后旧 overlay `/etc` 文件遮蔽新固件脚本
+
+`sysupgrade -c` 保留配置时，会把旧 overlay 中被本地修改过的 `/etc` 文件一并
+恢复；实测 RE-CS-02 升级后 `/etc/init.d/picoclaw`、`/etc/init.d/openwrt-mcp`、
+`/etc/config/openwrt-mcp` 仍是旧版，新固件的 Magpie 同步/fail-closed 与
+MCP bootstrap 调用因此不生效。刷写后除核对 `firmware-commit` 外，还应比对
+关键包文件与 `/rom` 版本并在必要时同步：
+
+```sh
+cmp -s /etc/init.d/picoclaw /rom/etc/init.d/picoclaw || cp /rom/etc/init.d/picoclaw /etc/init.d/picoclaw
+cmp -s /etc/init.d/openwrt-mcp /rom/etc/init.d/openwrt-mcp || cp /rom/etc/init.d/openwrt-mcp /etc/init.d/openwrt-mcp
+/etc/init.d/openwrt-mcp restart && /etc/init.d/picoclaw restart
+```
+
+`picoclaw-prepare` 会在启动时自动把旧 `65532` 账户迁移为 `65530` 并递归改属主，
+无需再手工 `chown`。
