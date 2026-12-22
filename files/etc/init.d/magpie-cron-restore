@@ -1,0 +1,30 @@
+#!/bin/sh /etc/rc.common
+
+# Recover the Magpie auto-upgrade crontab entry on every boot. The restore
+# worker and its schedule live on persistent /data; this firmware-side init
+# only invokes it, so a sysupgrade or crontab reset cannot lose the schedule.
+USE_PROCD=1
+START=91
+STOP=10
+
+RESTORE_SCRIPT="${MAGPIE_CRON_RESTORE_SCRIPT:-/data/scripts/restore-magpie-cron.sh}"
+CRON_INIT="${MAGPIE_CRON_CRON_INIT:-/etc/init.d/cron}"
+
+log() {
+	logger -t magpie-cron-restore "$*" 2>/dev/null || true
+}
+
+start_service() {
+	[ -x "$RESTORE_SCRIPT" ] || return 0
+	if ! "$RESTORE_SCRIPT" >/dev/null 2>&1; then
+		log "restore script failed"
+		return 1
+	fi
+	[ -x "$CRON_INIT" ] && "$CRON_INIT" reload >/dev/null 2>&1 || true
+	log "restored Magpie auto-upgrade cron entry"
+	return 0
+}
+
+reload_service() {
+	start_service
+}

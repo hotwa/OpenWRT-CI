@@ -522,7 +522,8 @@ jobs:
           add_file script/patch-nikki-router-selector-guard "$GITHUB_WORKSPACE/Scripts/patch_nikki_router_selector_guard.py"
           add_file script/Handles.sh            "$GITHUB_WORKSPACE/Scripts/Handles.sh"
           if [ "${WRT_REQUIRED_DEVICE:-}" = jdcloud_re-cs-02 ] &&
-             [ "${WRT_COMMIT:-}" = 0fb9b10cb9df51fb076470e1dd93d1c30dd89d83 ]; then
+             { [ "${WRT_COMMIT:-}" = 0fb9b10cb9df51fb076470e1dd93d1c30dd89d83 ] ||
+               [ "${WRT_COMMIT:-}" = 4b2c5b887a231a0ab2f3f26970343cab1b0c2c30 ]; }; then
             add_file cs02/regulatory-installer "$GITHUB_WORKSPACE/Scripts/restore_recs02_regulatory_clamp.sh"
             add_file cs02/regulatory-patch "$GITHUB_WORKSPACE/Scripts/patches/990-ath11k-clamp-reg-rule-bandwidth.patch"
           fi
@@ -932,6 +933,12 @@ jobs:
           cp -f ./files/etc/uci-defaults/98-provision-emmc-data ./wrt/files/etc/uci-defaults/98-provision-emmc-data
           cp -f ./files/etc/uci-defaults/99-auto-mount-data ./wrt/files/etc/uci-defaults/99-auto-mount-data
           cp -f ./files/etc/uci-defaults/99-enable-data-runtime ./wrt/files/etc/uci-defaults/99-enable-data-runtime
+          cp -f ./files/usr/sbin/fast-agent-mcp-ensure ./wrt/files/usr/sbin/fast-agent-mcp-ensure
+          cp -f ./files/etc/init.d/fast-agent-mcp ./wrt/files/etc/init.d/fast-agent-mcp
+          cp -f ./files/etc/hotplug.d/iface/99-fast-agent-mcp ./wrt/files/etc/hotplug.d/iface/99-fast-agent-mcp
+          cp -f ./files/etc/uci-defaults/99-enable-fast-agent-mcp ./wrt/files/etc/uci-defaults/99-enable-fast-agent-mcp
+          cp -f ./files/etc/init.d/magpie-cron-restore ./wrt/files/etc/init.d/magpie-cron-restore
+          cp -f ./files/etc/uci-defaults/99-enable-magpie-cron-restore ./wrt/files/etc/uci-defaults/99-enable-magpie-cron-restore
           # First-boot defaults can be interrupted after GPT creation but
           # before mkfs. Install the same reviewed workers under stable names
           # so an enabled init service can resume only that pending marker.
@@ -1014,8 +1021,27 @@ jobs:
             ./wrt/files/usr/sbin/multica-pi-cli \
             ./wrt/files/usr/sbin/multica-opencode-cli \
             ./wrt/files/usr/sbin/openwrt-ci-health \
-            ./wrt/files/usr/sbin/openwrt-upgrade-space
+            ./wrt/files/usr/sbin/openwrt-upgrade-space \
+            ./wrt/files/usr/sbin/fast-agent-mcp-ensure \
+            ./wrt/files/etc/init.d/fast-agent-mcp \
+            ./wrt/files/etc/hotplug.d/iface/99-fast-agent-mcp \
+            ./wrt/files/etc/uci-defaults/99-enable-fast-agent-mcp \
+            ./wrt/files/etc/init.d/magpie-cron-restore \
+            ./wrt/files/etc/uci-defaults/99-enable-magpie-cron-restore
           ln -sf ../init.d/upgrade-tmp-capacity ./wrt/files/etc/rc.d/S08upgrade-tmp-capacity
+          ln -sf ../init.d/magpie-cron-restore ./wrt/files/etc/rc.d/S91magpie-cron-restore
+          grep -q '^START=91$' ./wrt/files/etc/init.d/magpie-cron-restore || {
+            echo "ERROR: magpie-cron-restore must use START=91" >&2
+            exit 1
+          }
+          test -x ./wrt/files/etc/init.d/magpie-cron-restore || {
+            echo "ERROR: magpie-cron-restore init script is missing" >&2
+            exit 1
+          }
+          test -L ./wrt/files/etc/rc.d/S91magpie-cron-restore || {
+            echo "ERROR: magpie-cron-restore boot link is missing" >&2
+            exit 1
+          }
           grep -q '^START=99$' ./wrt/files/etc/init.d/nikki-dns-failopen || {
             echo "ERROR: nikki-dns-failopen must use START=99" >&2
             exit 1

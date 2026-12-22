@@ -20,10 +20,12 @@ grep -Fq 'jdcloud,re-cs-02' "$DEFAULTS" || {
 grep -Fq "uci set wireless.default_radio0.ssid='DAE-WRT-5.8G'" "$DEFAULTS"
 grep -Fq "uci set wireless.radio0.channel='149'" "$DEFAULTS"
 grep -Fq "uci set wireless.radio0.htmode='HE80'" "$DEFAULTS"
+grep -Fq "uci set wireless.radio0.country='US'" "$DEFAULTS"
 
 grep -Fq "uci set wireless.default_radio2.ssid='DAE-WRT-5.2G'" "$DEFAULTS"
 grep -Fq "uci set wireless.radio2.channel='36'" "$DEFAULTS"
 grep -Fq "uci set wireless.radio2.htmode='HE80'" "$DEFAULTS"
+grep -Fq "uci set wireless.radio2.country='US'" "$DEFAULTS"
 ! grep -Fq "HE160" "$DEFAULTS"
 
 for package in kmod-ath11k kmod-ath11k-ahb kmod-ath11k-pci wireless-regdb wpad-openssl ath11k-firmware-ipq6018-ddwrt ath11k-firmware-qcn9074-ddwrt; do

@@ -4,4 +4,7 @@
 rm -rf /.config
 ln -sf /root/.config /.config
 
+# Restore magpie auto-upgrade cron if firmware upgrade cleared it.
+[ -x /data/scripts/restore-magpie-cron.sh ] && /data/scripts/restore-magpie-cron.sh >/dev/null 2>&1 &
+
 exit 0

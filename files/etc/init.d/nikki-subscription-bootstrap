@@ -5,7 +5,10 @@
 # during normal service startup so a prior file: profile cannot silently win
 # over the explicitly injected subscription configuration. Preserve an enabled
 # cached subscription while refreshing it, so DNS can reach the update server.
-START=98
+# Run after S99nikki (alphabetically S99nikki < S99nikki-subscription-bootstrap):
+# /etc/init.d/nikki start appends rules to inet nikki, so starting it earlier and
+# then letting S99nikki start it again duplicates the hijack table and loops traffic.
+START=99
 
 DEFAULTS="${NIKKI_SUBSCRIPTION_BOOTSTRAP_DEFAULTS:-/rom/etc/uci-defaults/98-nikki-subscription}"
 

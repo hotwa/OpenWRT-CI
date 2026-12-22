@@ -77,6 +77,7 @@ grep -Fxq "root=$CASE_PERSISTENT/data" "$CASE_PERSISTENT/run/data-runtime.status
 grep -Fxq "PNPM_HOME=$CASE_PERSISTENT/data/cache/pnpm" "$CASE_PERSISTENT/run/data-runtime.env"
 grep -Fxq "UV_CACHE_DIR=$CASE_PERSISTENT/data/cache/uv" "$CASE_PERSISTENT/run/data-runtime.env"
 grep -Fxq "UV_TOOL_DIR=$CASE_PERSISTENT/data/uv/tools" "$CASE_PERSISTENT/run/data-runtime.env"
+grep -Fxq "UV_TOOL_BIN_DIR=$CASE_PERSISTENT/data/bin" "$CASE_PERSISTENT/run/data-runtime.env"
 grep -Fxq "PI_HOME=$CASE_PERSISTENT/data/pi" "$CASE_PERSISTENT/run/data-runtime.env"
 grep -Fxq 'state=healthy' "$CASE_PERSISTENT/run/root-overlay.status"
 grep -Fxq 'reason=persistent-overlay' "$CASE_PERSISTENT/run/root-overlay.status"
@@ -168,6 +169,7 @@ grep -Fxq 'state=fallback' "$CASE_FALLBACK/run/data-runtime.status"
 grep -Fxq "NPM_CONFIG_CACHE=$CASE_FALLBACK/root/.npm" "$CASE_FALLBACK/run/data-runtime.env"
 grep -Fxq "PNPM_HOME=$CASE_FALLBACK/root/.cache/pnpm" "$CASE_FALLBACK/run/data-runtime.env"
 grep -Fxq "UV_TOOL_DIR=$CASE_FALLBACK/root/.local/share/uv/tools" "$CASE_FALLBACK/run/data-runtime.env"
+grep -Fxq "UV_TOOL_BIN_DIR=$CASE_FALLBACK/root/.local/bin" "$CASE_FALLBACK/run/data-runtime.env"
 
 # An unavailable/low-space overlay must select RAM-backed emergency storage.
 CASE_EMERGENCY="$TMP_ROOT/emergency"
@@ -176,7 +178,7 @@ rm -rf "$CASE_EMERGENCY/overlay"
 run_service "$CASE_EMERGENCY"
 grep -Fxq 'state=emergency' "$CASE_EMERGENCY/run/data-runtime.status"
 grep -Fxq "DATA_RUNTIME_ROOT=$CASE_EMERGENCY/emergency" "$CASE_EMERGENCY/run/data-runtime.env"
-if grep -Eq '^(NPM_CONFIG_CACHE|PNPM_STORE_DIR|UV_CACHE_DIR|XDG_CACHE_HOME)=' "$CASE_EMERGENCY/run/data-runtime.env"; then
+if grep -Eq '^(NPM_CONFIG_CACHE|PNPM_STORE_DIR|UV_CACHE_DIR|UV_TOOL_BIN_DIR|XDG_CACHE_HOME)=' "$CASE_EMERGENCY/run/data-runtime.env"; then
 	echo 'emergency mode must avoid cache directories' >&2
 	exit 1
 fi

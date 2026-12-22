@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+# Ensure the latest fast-agent-mcp uv tool is installed in persistent /data
+# storage after each boot / firmware upgrade. Runs in the background so a slow
+# or offline network never blocks boot.
+START=99
+STOP=10
+
+start() {
+	[ -x /usr/sbin/fast-agent-mcp-ensure ] || return 0
+	( /usr/sbin/fast-agent-mcp-ensure >/dev/null 2>&1 ) &
+}

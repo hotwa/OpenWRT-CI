@@ -33,7 +33,7 @@ CPE-5G、RE-Mesh（RE-SS-01 / RE-CS-02）、RE-CS-07 构建固定到 `VIKINGYFY/
 | qca-ssdk | `d9a19649-r2`；tree `60e4b67d8923489d163f791e9c6f04674dc5ed1f` | patches 更新 |
 | Qualcommax 内核补丁 | tree `46ebeb603056b335f74cb84672ac4e1a4cfc0b8d` | USB / WCSS 等需设备验收 |
 | RE-SS-01 DTS | blob `a278a87acb783e546cc473878cb8fe5ca3d50a92` | 文件不变，继承的 SoC DTSI 有变 |
-| CS02 ath11k 监管补丁 | 恢复原 `a4638cd` 的 `990-ath11k-clamp-reg-rule-bandwidth.patch`；SHA256 `dd4ad38515ad746630d28dae3669cfef7be3ddb6dc1fd552586a0cf137d1c38a` | backports 7.2 零 fuzz / C 回归通过；CS02 实机 CN / 0 Call trace、两次软重启及冷启动通过 |
+| CS02 ath11k 监管补丁 | 恢复原 `a4638cd` 的 `990-ath11k-clamp-reg-rule-bandwidth.patch`（仅 `0fb9b10` pin；`owrt` 4b2c5b887a 起同一 clamp 已由上游 `999-ath11k-handle-country-channel-restrictions.patch` 提供，安装器只校验不再注入）；SHA256 `dd4ad38515ad746630d28dae3669cfef7be3ddb6dc1fd552586a0cf137d1c38a` | backports 7.2 零 fuzz / C 回归通过；CS02 实机 CN / 0 Call trace、两次软重启及冷启动通过 |
 
 | 组件 | 历史已验证回退版本 | 来源提交 |
 | --- | --- | --- |
