@@ -4,6 +4,8 @@
 rm -rf /.config
 ln -sf /root/.config /.config
 
+# Idempotent fallback alongside S91magpie-cron-restore (guarded by
+# tests/test_magpie_cron_restore.sh); keep both until legacy images retire.
 # Restore magpie auto-upgrade cron if firmware upgrade cleared it.
 [ -x /data/scripts/restore-magpie-cron.sh ] && /data/scripts/restore-magpie-cron.sh >/dev/null 2>&1 &
 

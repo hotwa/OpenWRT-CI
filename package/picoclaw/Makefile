@@ -75,6 +75,9 @@ define Package/picoclaw/install
 	$(INSTALL_DIR) $(1)/usr/share/picoclaw
 	$(INSTALL_DATA) ./files/usr/share/picoclaw/config.template.json $(1)/usr/share/picoclaw/config.template.json
 
+	$(INSTALL_DIR) $(1)/usr/share/picoclaw/workspace
+	$(INSTALL_DATA) ./files/usr/share/picoclaw/workspace/AGENTS.md $(1)/usr/share/picoclaw/workspace/AGENTS.md
+
 	$(INSTALL_DIR) $(1)/lib/upgrade/keep.d
 	$(INSTALL_DATA) ./files/lib/upgrade/keep.d/picoclaw $(1)/lib/upgrade/keep.d/picoclaw
 endef

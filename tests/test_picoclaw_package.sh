@@ -17,6 +17,11 @@ grep -q 'keep.d/picoclaw' "$PKG/Makefile"
 grep -q 'picoclaw-magpie-sync' "$PKG/Makefile"
 grep -q '99-picoclaw-magpie-cron' "$PKG/Makefile"
 grep -q '26-picoclaw.sh' "$PKG/Makefile"
+grep -q 'workspace/AGENTS.md' "$PKG/Makefile"
+grep -q 'max_concurrency: 1' "$PKG/files/usr/share/picoclaw/workspace/AGENTS.md"
+for marker in command-code opencode omp 14.37s 144.7 28.13s 504.0 36.28s 278.2; do
+  grep -Fq "$marker" "$PKG/files/usr/share/picoclaw/workspace/AGENTS.md" || fail "AGENTS.md missing $marker"
+done
 grep -q "option auto_magpie_sync '1'" "$PKG/files/etc/config/picoclaw"
 grep -q "option magpie_container 'magpie'" "$PKG/files/etc/config/picoclaw"
 grep -q "option magpie_wait_seconds '30'" "$PKG/files/etc/config/picoclaw"
@@ -101,6 +106,7 @@ if PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data" \
    PICOCLAW_PROC_MOUNTS="$TMP/mounts.empty" \
    PICOCLAW_ETC_DIR="$TMP/etc" \
    PICOCLAW_TEMPLATE="$PKG/files/usr/share/picoclaw/config.template.json" \
+  PICOCLAW_AGENTS_TEMPLATE="$PKG/files/usr/share/picoclaw/workspace/AGENTS.md" \
    PICOCLAW_MOUNT_WAIT=0 \
    "$PKG/files/usr/libexec/picoclaw-prepare" >/dev/null 2>&1; then
   fail 'picoclaw-prepare succeeded without mounted /data'
@@ -115,6 +121,7 @@ PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data" \
   PICOCLAW_PROC_MOUNTS="$TMP/mounts.ok" \
   PICOCLAW_ETC_DIR="$TMP/etc" \
   PICOCLAW_TEMPLATE="$PKG/files/usr/share/picoclaw/config.template.json" \
+  PICOCLAW_AGENTS_TEMPLATE="$PKG/files/usr/share/picoclaw/workspace/AGENTS.md" \
   PICOCLAW_MOUNT_WAIT=0 \
   "$PKG/files/usr/libexec/picoclaw-prepare"
 
@@ -127,6 +134,10 @@ grep -q '^picoclaw:x:65530:65530:' "$TMP/etc/passwd"
 [ "$(readlink "$TMP/root/.picoclaw")" = "$TMP/data/agents/picoclaw" ]
 [ "$(stat -c '%a' "$TMP/data/agents/picoclaw/config/config.json")" = "600" ]
 [ "$(stat -c '%a' "$TMP/data/agents/picoclaw/state/chat")" = "700" ]
+[ -f "$TMP/data/agents/picoclaw/workspace/AGENTS.md" ]
+[ "$(stat -c '%a' "$TMP/data/agents/picoclaw/workspace/AGENTS.md")" = "600" ]
+grep -q 'max_concurrency: 1' "$TMP/data/agents/picoclaw/workspace/AGENTS.md"
+printf 'custom-agent-note\n' >> "$TMP/data/agents/picoclaw/workspace/AGENTS.md"
 jq -e '.agents.defaults.workspace == "'"$TMP"'/data/agents/picoclaw/workspace"' \
   "$TMP/data/agents/picoclaw/config/config.json" >/dev/null
 
@@ -139,9 +150,11 @@ PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data" \
   PICOCLAW_PROC_MOUNTS="$TMP/mounts.ok" \
   PICOCLAW_ETC_DIR="$TMP/etc" \
   PICOCLAW_TEMPLATE="$PKG/files/usr/share/picoclaw/config.template.json" \
+  PICOCLAW_AGENTS_TEMPLATE="$PKG/files/usr/share/picoclaw/workspace/AGENTS.md" \
   PICOCLAW_MOUNT_WAIT=0 \
   "$PKG/files/usr/libexec/picoclaw-prepare"
 grep -q '"custom_keep":true' "$TMP/data/agents/picoclaw/config/config.json"
+grep -q 'custom-agent-note' "$TMP/data/agents/picoclaw/workspace/AGENTS.md"
 [ "$(stat -c '%a' "$TMP/data/agents/picoclaw/config/.security.yml")" = "600" ]
 [ "$(grep -c '^picoclaw:' "$TMP/etc/passwd")" -eq 1 ]
 
@@ -153,6 +166,7 @@ PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data" \
   PICOCLAW_PROC_MOUNTS="$TMP/mounts.ok" \
   PICOCLAW_ETC_DIR="$TMP/etc" \
   PICOCLAW_TEMPLATE="$PKG/files/usr/share/picoclaw/config.template.json" \
+  PICOCLAW_AGENTS_TEMPLATE="$PKG/files/usr/share/picoclaw/workspace/AGENTS.md" \
   PICOCLAW_MOUNT_WAIT=0 \
   "$PKG/files/usr/libexec/picoclaw-prepare" >/dev/null 2>&1
 [ ! -L "$TMP/root-real/.picoclaw" ]
@@ -171,6 +185,7 @@ PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data-legacy" \
   PICOCLAW_PROC_MOUNTS="$TMP/mounts.legacy" \
   PICOCLAW_ETC_DIR="$TMP/etc-legacy" \
   PICOCLAW_TEMPLATE="$PKG/files/usr/share/picoclaw/config.template.json" \
+  PICOCLAW_AGENTS_TEMPLATE="$PKG/files/usr/share/picoclaw/workspace/AGENTS.md" \
   PICOCLAW_MOUNT_WAIT=0 \
   "$PKG/files/usr/libexec/picoclaw-prepare"
 grep -qx 'picoclaw:x:65530:65530:picoclaw:/data/agents/picoclaw:/bin/false' "$TMP/etc-legacy/passwd"
@@ -188,6 +203,7 @@ PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data-legacy" \
   PICOCLAW_PROC_MOUNTS="$TMP/mounts.legacy" \
   PICOCLAW_ETC_DIR="$TMP/etc-legacy" \
   PICOCLAW_TEMPLATE="$PKG/files/usr/share/picoclaw/config.template.json" \
+  PICOCLAW_AGENTS_TEMPLATE="$PKG/files/usr/share/picoclaw/workspace/AGENTS.md" \
   PICOCLAW_MOUNT_WAIT=0 \
   "$PKG/files/usr/libexec/picoclaw-prepare"
 [ "$(grep -c '^picoclaw:' "$TMP/etc-legacy/passwd")" -eq 1 ]
@@ -204,6 +220,7 @@ if PATH="$TEST_PATH" PICOCLAW_DATA_ROOT="$TMP/data" \
    PICOCLAW_PROC_MOUNTS="$TMP/mounts.ok" \
    PICOCLAW_ETC_DIR="$TMP/etc" \
    PICOCLAW_TEMPLATE="$PKG/files/usr/share/picoclaw/config.template.json" \
+  PICOCLAW_AGENTS_TEMPLATE="$PKG/files/usr/share/picoclaw/workspace/AGENTS.md" \
    PICOCLAW_MOUNT_WAIT=0 \
    "$PKG/files/usr/libexec/picoclaw-prepare" >/dev/null 2>&1; then
   fail 'picoclaw-prepare allowed symlinked home'

@@ -124,6 +124,7 @@
 - **Multica 加载方式**：启动前重新渲染角色卡并维护 CLI 链接；`multica-agent-bootstrap` 还会通过 `--instructions` 更新受管 Agent 的服务端角色说明。任务可分派给配置的 Pi 或 OpenCode provider，不等于 Multica 自己加载每个 CLI 的本地规则。完整验证需区分“链接/注册内容正确”和“实际会话已读取”，后者以会话或受控探针为证。
 <!-- 同步边界：GitHub 提交模板并不会立即推送到设备。新模板须随固件升级或显式部署生效，再由服务启动/独立 bootstrap 渲染、比对哈希并更新原 Agent。成功后 bootstrap 退出，不持续监听文件。Pi/OpenCode 新会话按各自规则加载器和覆盖条件读取角色卡；不能承诺旧会话热更新。管理员自定义 AGENTS.md 被保留时，应明确说明未使用共享角色卡。 -->
 - **当前固件维护基线**：设备启动时采集的 `/etc/openwrt-ci/firmware-commit` 是实际刷入镜像对应的仓库提交，应以它为准，不要把角色卡中的历史提交号当作当前版本。签名 runtime 检查/升级安排在每日 03:07，以避开整点运行的维护任务；升级前还会检查活动任务与共享维护锁。
+- **`/data` 目录规范入口**：如 `/data/directory-structure.md` 存在，新建目录、备份、归档、缓存与临时文件规则均以该文件为准；请勿在本角色卡或其他 Agent 配置中重复抄录目录树。
 - **遇到 runtime / DNS / bootstrap 问题时**：先读取本卡、`/var/run/data-runtime.status`、`/var/run/agent-data-backup.status`、`/etc/openwrt-ci/firmware-commit`（如存在）和 `agent-runtime status --json`，再按本卡的只读诊断与明确确认边界执行修复；不要假设设备型号、分区号、路由表号或历史提交仍然适用。
 
 ## 6. 共享 Skills 与 MCP 工具目录
