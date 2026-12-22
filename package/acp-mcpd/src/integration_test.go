@@ -183,7 +183,6 @@ func TestSecurityAndLifecycle(t *testing.T) {
 
 	_, sub = callTool(t, mcpURL, tok, 10, "coding_submit", map[string]any{"agent": "fake", "workspace": "ok", "prompt": "flood:4096"})
 	id = sub["job_id"].(string)
-	waitJob(t, mcpURL, tok, id)
 	_, res = callTool(t, mcpURL, tok, 11, "coding_result", map[string]any{"job_id": id})
 	if res["truncated"] != true || int(res["output_bytes"].(float64)) != 1024 {
 		t.Fatalf("flood cap failed: %v", res)
@@ -192,7 +191,21 @@ func TestSecurityAndLifecycle(t *testing.T) {
 	pidFile := filepath.Join(dir, "grand.pid")
 	_, sub = callTool(t, mcpURL, tok, 12, "coding_submit", map[string]any{"agent": "fake", "workspace": "ok", "prompt": "spawn_grandchild:" + pidFile})
 	id = sub["job_id"].(string)
-	time.Sleep(300 * time.Millisecond)
+	for _, invalid := range []int{-1, 16} {
+		if bad, _ := callTool(t, mcpURL, tok, 70, "coding_result", map[string]any{"job_id": id, "wait_seconds": invalid}); !bad {
+			t.Fatal("out of range wait accepted")
+		}
+	}
+	before := time.Now()
+	isErr, pending := callTool(t, mcpURL, tok, 71, "coding_result", map[string]any{"job_id": id, "wait_seconds": 0})
+	if isErr || pending["job_id"] != id || time.Since(before) >= time.Second {
+		t.Fatalf("immediate result failed: %v", pending)
+	}
+	before = time.Now()
+	isErr, pending = callTool(t, mcpURL, tok, 72, "coding_result", map[string]any{"job_id": id, "wait_seconds": 1})
+	if isErr || pending["status"] != "running" || time.Since(before) < 900*time.Millisecond {
+		t.Fatalf("bounded wait failed: %v", pending)
+	}
 	if isErr, _ := callTool(t, mcpURL, tok, 13, "coding_submit", map[string]any{"agent": "fake", "workspace": "ok", "prompt": "hi"}); !isErr {
 		t.Fatal("expected busy error while job active")
 	}
