@@ -14,6 +14,8 @@ grep -qx 'RSTRIP:=:' "$PKG/Makefile"
 grep -qx 'define Build/Prepare' "$PKG/Makefile"
 ! grep -q 'picoclaw-launcher.*$(1)' "$PKG/Makefile"
 grep -q 'keep.d/picoclaw' "$PKG/Makefile"
+grep -qx '/etc/config/picoclaw' "$PKG/files/lib/upgrade/keep.d/picoclaw"
+! grep -q '^/data/' "$PKG/files/lib/upgrade/keep.d/picoclaw" || fail 'separate eMMC agent state must not enter sysupgrade archives'
 grep -q 'picoclaw-magpie-sync' "$PKG/Makefile"
 grep -q '99-picoclaw-magpie-cron' "$PKG/Makefile"
 grep -q '26-picoclaw.sh' "$PKG/Makefile"

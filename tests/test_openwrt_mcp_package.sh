@@ -32,7 +32,8 @@ grep -q "option listen '127.0.0.1:8730'" "$PKG/files/etc/config/openwrt-mcp"
 ! grep -Eq '^[[:space:]]*config policy' "$PKG/files/etc/config/openwrt-mcp"
 # Verify root residual risk is honestly documented in init script
 grep -q 'procd_set_param user root' "$PKG/files/etc/init.d/openwrt-mcp"
-grep -q '/data/agents/openwrt-mcp' "$PKG/files/lib/upgrade/keep.d/openwrt-mcp"
+grep -qx '/etc/config/openwrt-mcp' "$PKG/files/lib/upgrade/keep.d/openwrt-mcp"
+! grep -q '^/data/' "$PKG/files/lib/upgrade/keep.d/openwrt-mcp" || { echo 'FAIL: separate eMMC agent state must not enter sysupgrade archives' >&2; exit 1; }
 
 # Patch assertions
 PATCH="$PKG/patches/001-audit-redaction-rollback-0600.patch"
