@@ -654,6 +654,7 @@ jobs:
           retry_cmd 5 15 ./scripts/feeds update -a
           python3 "$GITHUB_WORKSPACE/Scripts/ensure_libffi_recipe.py" "$PWD"
           retry_cmd 5 15 ./scripts/feeds install -a
+          "$GITHUB_WORKSPACE/Scripts/fix_luci_app_router_tool_patch.sh" "$PWD"
 
       - name: Record Go Cache Path Evidence
         run: |
