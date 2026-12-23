@@ -105,8 +105,8 @@ for dir in "$CASE_ROOT/etc/pi/agent" "$CASE_ROOT/root/.pi/agent"; do
   [ -f "$dir/auth.json" ] || { echo "missing auth.json in $dir"; exit 1; }
   [ "$(jq -r .apiKey "$dir/auth.json")" = "user_abc123def456" ]
   [ "$(stat -c '%a' "$dir/auth.json")" = "600" ]
-  [ "$(jq -r .defaultProvider "$dir/settings.json")" = "commandcode" ]
-  [ "$(jq -r .defaultModel "$dir/settings.json")" = "deepseek/deepseek-v4.1-flash" ]
+  [ "$(jq -r .defaultProvider "$dir/settings.json")" = "office-sglang" ]
+  [ "$(jq -r .defaultModel "$dir/settings.json")" = "Qwen3.8-27B" ]
   # packages list must survive the jq edit; npm: prefix ensures Pi loads it.
   [ "$(jq -r '.packages[0]' "$dir/settings.json")" = "npm:pi-commandcode-provider" ]
 done
@@ -157,7 +157,9 @@ jq -e '.data | type == "array"' "$CASE_ROOT/etc/pi/agent/commandcode-models.json
 # Test 6: defaultModel is dynamically selected from the cache, not hardcoded.
 # With the fallback cache (API unreachable in tests), use the approved
 # DeepSeek V4.1 Flash model.
-[ "$(jq -r .defaultModel "$CASE_ROOT/etc/pi/agent/settings.json")" = "deepseek/deepseek-v4.1-flash" ]
+COMMANDCODE_API_KEY="user_optin123456" COMMANDCODE_SET_PI_DEFAULT="true" COMMANDCODE_MODELS_URL="http://127.0.0.1:1/models" bash "$CONFIG_SCRIPT" "$OPT_IN_ROOT"
+[ "$(jq -r .defaultProvider "$OPT_IN_ROOT/etc/pi/agent/settings.json")" = "commandcode" ]
+[ "$(jq -r .defaultModel "$OPT_IN_ROOT/etc/pi/agent/settings.json")" = "deepseek/deepseek-v4.1-flash" ]
 
 # Test 7: custom cache input (COMMANDCODE_MODEL_CACHE_INPUT) overrides the API
 # fetch and drives model selection.  V4.1 must win even when the old DeepSeek
@@ -171,6 +173,7 @@ mkdir -p "$CASE_CUSTOM/etc/pi/agent" "$CASE_CUSTOM/root/.pi/agent"
 write_settings "$CASE_CUSTOM/etc/pi/agent"
 write_settings "$CASE_CUSTOM/root/.pi/agent"
 COMMANDCODE_API_KEY="user_custom_cache" \
+  COMMANDCODE_SET_PI_DEFAULT="true" \
   COMMANDCODE_MODEL_CACHE_INPUT="$CUSTOM_CACHE" \
   bash "$CONFIG_SCRIPT" "$CASE_CUSTOM"
 [ "$(jq -r .defaultModel "$CASE_CUSTOM/etc/pi/agent/settings.json")" = "deepseek/deepseek-v4.1-flash" ] || {
@@ -194,6 +197,7 @@ mkdir -p "$CASE_PRO/etc/pi/agent" "$CASE_PRO/root/.pi/agent"
 write_settings "$CASE_PRO/etc/pi/agent"
 write_settings "$CASE_PRO/root/.pi/agent"
 COMMANDCODE_API_KEY="user_pro_cache" \
+  COMMANDCODE_SET_PI_DEFAULT="true" \
   COMMANDCODE_MODEL_CACHE_INPUT="$PRO_CACHE" \
   bash "$CONFIG_SCRIPT" "$CASE_PRO"
 [ "$(jq -r .defaultModel "$CASE_PRO/etc/pi/agent/settings.json")" = "deepseek/deepseek-v4-pro" ] || {

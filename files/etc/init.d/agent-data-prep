@@ -437,6 +437,9 @@ start() {
 	done
 
 	refresh_commandcode_auth || log_warn "cannot refresh CommandCode auth on /data"
+	if [ -f "$DATA_ROOT/pi/agent/secrets/magpie-lan-api-key" ]; then
+		chmod 0600 "$DATA_ROOT/pi/agent/secrets/magpie-lan-api-key" 2>/dev/null || true
+	fi
 	reconcile_multica_maintenance_cron
 
 	# Multica role card (rendered role markdown used by both Multica and Pi).
@@ -452,17 +455,31 @@ start() {
 	if [ -f "$FIRMWARE_SHARE/opencode/opencode.json" ]; then
 		mkdir -p "$DATA_ROOT/opencode/config" "$DATA_ROOT/opencode/cache" \
 			"$DATA_ROOT/opencode/data" "$DATA_ROOT/opencode/state" 2>/dev/null || true
-		if [ ! -f "$DATA_ROOT/opencode/config/opencode.json" ]; then
-			cp "$FIRMWARE_SHARE/opencode/opencode.json" "$DATA_ROOT/opencode/config/opencode.json" 2>/dev/null && \
-				chmod 0644 "$DATA_ROOT/opencode/config/opencode.json" 2>/dev/null || true
+		mkdir -p "$DATA_ROOT/opencode/config/opencode" 2>/dev/null || true
+		oc_canonical="$DATA_ROOT/opencode/config/opencode/opencode.json"
+		oc_flat="$DATA_ROOT/opencode/config/opencode.json"
+		# Top-level opencode.json is a redundant copy; canonical is opencode/opencode.json.
+		# Migrate and replace any regular file with a symlink before writing so cp never
+		# writes through an existing link.
+		if [ -f "$oc_flat" ] && [ ! -L "$oc_flat" ]; then
+			if [ ! -f "$oc_canonical" ]; then
+				cp -p "$oc_flat" "$oc_canonical" 2>/dev/null || true
+			fi
+			mv "$oc_flat" "$oc_flat.bak.$(date +%Y%m%d%H%M%S 2>/dev/null || echo manual)" 2>/dev/null || true
 		fi
-		if [ -f "$DATA_ROOT/opencode/config/opencode.json" ] && \
-			{ ! grep -q '"commandcode"' "$DATA_ROOT/opencode/config/opencode.json" 2>/dev/null || \
-			  ! grep -q '"local-sglang"' "$DATA_ROOT/opencode/config/opencode.json" 2>/dev/null; }; then
-			cp -p "$DATA_ROOT/opencode/config/opencode.json" \
-				"$DATA_ROOT/opencode/config/opencode.json.bak.$(date +%Y%m%d%H%M%S 2>/dev/null || echo provider-migration)" 2>/dev/null || true
-			cp "$FIRMWARE_SHARE/opencode/opencode.json" "$DATA_ROOT/opencode/config/opencode.json" 2>/dev/null || true
+		if [ ! -f "$oc_canonical" ]; then
+			cp "$FIRMWARE_SHARE/opencode/opencode.json" "$oc_canonical" 2>/dev/null && \
+				chmod 0644 "$oc_canonical" 2>/dev/null || true
 		fi
+		if [ -f "$oc_canonical" ] && \
+			{ ! grep -q '"commandcode"' "$oc_canonical" 2>/dev/null || \
+			  ! grep -q '"local-sglang"' "$oc_canonical" 2>/dev/null || \
+			  ! grep -q '"magpie"' "$oc_canonical" 2>/dev/null; }; then
+			cp -p "$oc_canonical" \
+				"$oc_canonical.bak.$(date +%Y%m%d%H%M%S 2>/dev/null || echo provider-migration)" 2>/dev/null || true
+			cp "$FIRMWARE_SHARE/opencode/opencode.json" "$oc_canonical" 2>/dev/null || true
+		fi
+		ln -sfn opencode/opencode.json "$oc_flat" 2>/dev/null || true
 		mkdir -p "$ROOT_HOME/.config" 2>/dev/null || true
 		if [ ! -e "$ROOT_HOME/.config/opencode" ] || [ -L "$ROOT_HOME/.config/opencode" ]; then
 			ln -sfn "$DATA_ROOT/opencode/config" "$ROOT_HOME/.config/opencode" 2>/dev/null || true

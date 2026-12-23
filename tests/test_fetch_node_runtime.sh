@@ -125,12 +125,13 @@ if (!provider || provider.baseUrl !== 'http://192.168.11.159:8101/v1' || provide
 const localModel = provider.models?.find(m => m.id === 'Qwen3.8-Flash-Next');
 if (!localModel || localModel.contextWindow !== 262144 || localModel.maxTokens !== 32768 || !localModel.reasoning) process.exit(2);
 if (provider.compat?.supportsReasoningEffort !== true || localModel.thinkingLevelMap?.high !== 'xhigh') process.exit(12);
-if (settings.defaultProvider !== 'commandcode' || settings.defaultModel !== 'deepseek/deepseek-v4.1-flash') process.exit(3);
+if (settings.defaultProvider !== 'magpie' || settings.defaultModel !== 'group/automodel') process.exit(3);
 if (settings.defaultThinkingLevel !== 'medium') process.exit(11);
 const declaredModels = Object.values(models.providers ?? {}).flatMap(provider => provider.models ?? []);
 if (!declaredModels.length) process.exit(4);
 for (const m of declaredModels) {
   if (m.id === 'automodel' && m.contextWindow === 128000) continue;
+  if (m.id === 'group/automodel' && m.contextWindow === 262000) continue;
   if (m.contextWindow !== 262144) process.exit(4);
 }
 const fallback = models.providers?.cloudcollector;

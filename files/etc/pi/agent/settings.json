@@ -1,11 +1,10 @@
 {
-  "defaultProvider": "commandcode",
-  "defaultModel": "deepseek/deepseek-v4.1-flash",
+  "defaultProvider": "magpie",
+  "defaultModel": "group/automodel",
   "defaultThinkingLevel": "medium",
   "enableInstallTelemetry": false,
   "defaultProjectTrust": "ask",
   "packages": [
-    "npm:@router-for-me/pi-cliproxyapi-provider",
     "npm:pi-commandcode-provider",
     "npm:pi-agent-modes",
     "pi-package-manager",
