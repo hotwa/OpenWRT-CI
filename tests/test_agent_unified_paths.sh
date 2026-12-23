@@ -126,4 +126,37 @@ printf '{"apiKey":"cloud-tok-secret"}\n' > "$DATA/commandcode/auth.json"
 chmod 0600 "$DATA/commandcode/auth.json"
 grep -Fq 'ACP_MCPD_CREDENTIAL_MODE' "$OC_WRAP"
 
+# 9) Stale overlay 22-opencode.sh sync migration (all models)
+SYNC_MIG="$ROOT_DIR/files/etc/uci-defaults/95-sync-opencode-profile"
+sh -n "$SYNC_MIG"
+cat > "$TMP/stale-22-opencode.sh" <<'EOF'
+export OPENCODE_DISABLE_LSP_DOWNLOAD=1
+case "${DATA_RUNTIME_STATE:-}:${DATA_RUNTIME_ROOT:-}" in
+	persistent:/data)
+		export XDG_CONFIG_HOME=/data/opencode/config
+		export XDG_CACHE_HOME=/data/opencode/cache
+		export XDG_DATA_HOME=/data/opencode/data
+		export XDG_STATE_HOME=/data/opencode/state
+		;;
+esac
+EOF
+OPENCODE_PROFILE_ETC="$TMP/stale-22-opencode.sh" OPENCODE_PROFILE_ROM="$PROFILE_OC" "$SYNC_MIG"
+cmp -s "$PROFILE_OC" "$TMP/stale-22-opencode.sh" || fail "stale 22-opencode.sh was not synced from rom"
+
+# Custom admin file must NOT be overwritten
+printf 'export CUSTOM_ADMIN_HOOK=1
+' > "$TMP/custom-22-opencode.sh"
+OPENCODE_PROFILE_ETC="$TMP/custom-22-opencode.sh" OPENCODE_PROFILE_ROM="$PROFILE_OC" "$SYNC_MIG"
+[ "$(cat "$TMP/custom-22-opencode.sh")" = "export CUSTOM_ADMIN_HOOK=1" ] || fail "custom 22-opencode.sh was overwritten"
+
+# Symlink must NOT be replaced
+cat > "$TMP/symlink-target.sh" <<'EOF'
+export OPENCODE_DISABLE_LSP_DOWNLOAD=1
+export XDG_CONFIG_HOME=/data/opencode/config
+export XDG_STATE_HOME=/data/opencode/state
+EOF
+ln -sfn "$TMP/symlink-target.sh" "$TMP/symlink-22-opencode.sh"
+OPENCODE_PROFILE_ETC="$TMP/symlink-22-opencode.sh" OPENCODE_PROFILE_ROM="$PROFILE_OC" "$SYNC_MIG"
+[ -L "$TMP/symlink-22-opencode.sh" ] || fail "symlink 22-opencode.sh was replaced"
+
 echo "PASS: test_agent_unified_paths.sh"

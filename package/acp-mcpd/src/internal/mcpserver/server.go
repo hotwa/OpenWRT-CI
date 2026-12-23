@@ -41,28 +41,30 @@ type ResultInput struct {
 }
 
 type ResultOutput struct {
-	JobID          string  `json:"job_id"`
-	Status         string  `json:"status"`
-	StopReason     string  `json:"stop_reason,omitempty"`
-	Output         string  `json:"output"`
-	OutputBytes    int     `json:"output_bytes"`
-	Truncated      bool    `json:"truncated"`
-	PermissionHits int     `json:"permission_denials"`
-	CgroupUsed     bool    `json:"cgroup_used"`
-	CgroupKillUsed bool    `json:"cgroup_kill_used"`
-	MemoryPeak     int64   `json:"memory_peak_bytes"`
-	ProtocolVer    int     `json:"acp_protocol_version,omitempty"`
-	AgentVersion   string  `json:"agent_info,omitempty"`
-	StderrTail     string  `json:"stderr_tail,omitempty"`
-	ElapsedSeconds float64 `json:"elapsed_seconds"`
-	Error          string  `json:"error,omitempty"`
+	JobID            string   `json:"job_id"`
+	Status           string   `json:"status"`
+	StopReason       string   `json:"stop_reason,omitempty"`
+	Output           string   `json:"output"`
+	OutputBytes      int      `json:"output_bytes"`
+	Truncated        bool     `json:"truncated"`
+	PermissionHits   int      `json:"permission_denials"`
+	PermissionAllows int      `json:"permission_allows,omitempty"`
+	MCPInjected      []string `json:"mcp_servers_injected,omitempty"`
+	CgroupUsed       bool     `json:"cgroup_used"`
+	CgroupKillUsed   bool     `json:"cgroup_kill_used"`
+	MemoryPeak       int64    `json:"memory_peak_bytes"`
+	ProtocolVer      int      `json:"acp_protocol_version,omitempty"`
+	AgentVersion     string   `json:"agent_info,omitempty"`
+	StderrTail       string   `json:"stderr_tail,omitempty"`
+	ElapsedSeconds   float64  `json:"elapsed_seconds"`
+	Error            string   `json:"error,omitempty"`
 }
 
 type EmptyInput struct{}
 
 func NewHandler(cfg *config.Config, mgr *jobs.Manager, aud *audit.Logger, bearerToken string) http.Handler {
 	srv := mcp.NewServer(
-		&mcp.Implementation{Name: "acp-mcpd", Version: "0.1.1"},
+		&mcp.Implementation{Name: "acp-mcpd", Version: "0.1.2"},
 		&mcp.ServerOptions{
 			SupportedProtocolVersions: []string{"2025-11-25"},
 		},
@@ -136,21 +138,23 @@ func NewHandler(cfg *config.Config, mgr *jobs.Manager, aud *audit.Logger, bearer
 			return nil, ResultOutput{}, err
 		}
 		return nil, ResultOutput{
-			JobID:          j.ID,
-			Status:         string(j.State),
-			StopReason:     j.StopReason,
-			Output:         j.Output,
-			OutputBytes:    j.OutputBytes,
-			Truncated:      j.Truncated,
-			PermissionHits: j.PermissionHits,
-			CgroupUsed:     j.CgroupUsed,
-			CgroupKillUsed: j.CgroupKillUsed,
-			MemoryPeak:     j.MemoryPeak,
-			ProtocolVer:    j.ProtocolVer,
-			AgentVersion:   j.AgentVersion,
-			StderrTail:     j.StderrTail,
-			ElapsedSeconds: j.ElapsedSeconds,
-			Error:          j.Error,
+			JobID:            j.ID,
+			Status:           string(j.State),
+			StopReason:       j.StopReason,
+			Output:           j.Output,
+			OutputBytes:      j.OutputBytes,
+			Truncated:        j.Truncated,
+			PermissionHits:   j.PermissionHits,
+			PermissionAllows: j.PermissionAllows,
+			MCPInjected:      j.MCPInjected,
+			CgroupUsed:       j.CgroupUsed,
+			CgroupKillUsed:   j.CgroupKillUsed,
+			MemoryPeak:       j.MemoryPeak,
+			ProtocolVer:      j.ProtocolVer,
+			AgentVersion:     j.AgentVersion,
+			StderrTail:       j.StderrTail,
+			ElapsedSeconds:   j.ElapsedSeconds,
+			Error:            j.Error,
 		}, nil
 	})
 
@@ -182,7 +186,7 @@ func NewHandler(cfg *config.Config, mgr *jobs.Manager, aud *audit.Logger, bearer
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok","service":"acp-mcpd","version":"0.1.1"}` + "\n"))
+		_, _ = w.Write([]byte(`{"status":"ok","service":"acp-mcpd","version":"0.1.2"}` + "\n"))
 	})
 	mux.Handle(cfg.Server.Path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got := strings.TrimSpace(r.Header.Get("Authorization"))

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,7 @@ type Config struct {
 	Cgroup     CgroupConfig               `json:"cgroup"`
 	Audit      AuditConfig                `json:"audit"`
 	Workspaces map[string]WorkspaceConfig `json:"workspaces"`
+	MCPServers map[string]MCPServerConfig `json:"mcp_servers,omitempty"`
 	Agents     map[string]AgentConfig     `json:"agents"`
 }
 
@@ -68,12 +70,24 @@ type WorkspaceConfig struct {
 	Root string `json:"root"`
 }
 
+type MCPServerConfig struct {
+	Type            string            `json:"type"`
+	URL             string            `json:"url,omitempty"`
+	Headers         map[string]string `json:"headers,omitempty"`
+	BearerTokenFile string            `json:"bearer_token_file,omitempty"`
+	Command         string            `json:"command,omitempty"`
+	Args            []string          `json:"args,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+}
+
 type AgentConfig struct {
-	Enabled bool              `json:"enabled"`
-	Command string            `json:"command"`
-	Args    []string          `json:"args"`
-	Home    string            `json:"home"`
-	Env     map[string]string `json:"env,omitempty"`
+	Enabled          bool              `json:"enabled"`
+	Command          string            `json:"command"`
+	Args             []string          `json:"args"`
+	Home             string            `json:"home"`
+	Env              map[string]string `json:"env,omitempty"`
+	PermissionPolicy string            `json:"permission_policy,omitempty"`
+	MCPServers       []string          `json:"mcp_servers,omitempty"`
 }
 
 func Load(path string) (*Config, string, error) {
@@ -157,8 +171,8 @@ func (c *Config) ApplyDefaultsAndValidate() error {
 	if c.Security.PermissionPolicy == "" {
 		c.Security.PermissionPolicy = "deny"
 	}
-	if c.Security.PermissionPolicy != "deny" {
-		return fmt.Errorf("unsupported permission_policy %q: only 'deny' is allowed", c.Security.PermissionPolicy)
+	if c.Security.PermissionPolicy != "deny" && c.Security.PermissionPolicy != "allow_once" {
+		return fmt.Errorf("unsupported permission_policy %q: must be 'deny' or 'allow_once'", c.Security.PermissionPolicy)
 	}
 	if c.Security.AllowAlways {
 		return errors.New("security.allow_always must be false")
@@ -166,8 +180,8 @@ func (c *Config) ApplyDefaultsAndValidate() error {
 	if c.Security.ClientFilesystem || c.Security.ClientTerminal {
 		return errors.New("client_filesystem and client_terminal must be false")
 	}
-	if c.Security.InjectMCPServers || c.Security.InheritEnvironment {
-		return errors.New("inject_mcp_servers and inherit_environment must be false")
+	if c.Security.InheritEnvironment {
+		return errors.New("inherit_environment must be false")
 	}
 	if c.Security.CredentialMode == "" {
 		c.Security.CredentialMode = "isolated"
@@ -195,7 +209,45 @@ func (c *Config) ApplyDefaultsAndValidate() error {
 			return fmt.Errorf("workspace %q requires an absolute root", name)
 		}
 	}
+	for name, ms := range c.MCPServers {
+		if name == "" || name == "*" {
+			return fmt.Errorf("invalid mcp_servers entry name %q", name)
+		}
+		switch ms.Type {
+		case "http", "sse":
+			u, err := url.Parse(ms.URL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return fmt.Errorf("mcp_servers.%s requires a valid http(s) url", name)
+			}
+			if sameEndpoint(u, c.Server.Listen, c.Server.Path) {
+				return fmt.Errorf("mcp_servers.%s refuses self-injection into acp-mcpd endpoint %s%s", name, c.Server.Listen, c.Server.Path)
+			}
+			if ms.BearerTokenFile != "" && !filepath.IsAbs(ms.BearerTokenFile) {
+				return fmt.Errorf("mcp_servers.%s bearer_token_file must be absolute", name)
+			}
+		case "stdio":
+			if ms.Command == "" || !filepath.IsAbs(ms.Command) {
+				return fmt.Errorf("mcp_servers.%s stdio requires an absolute command path", name)
+			}
+		default:
+			return fmt.Errorf("mcp_servers.%s unsupported type %q: must be 'http', 'sse', or 'stdio'", name, ms.Type)
+		}
+	}
 	for name, ag := range c.Agents {
+		if ag.PermissionPolicy != "" && ag.PermissionPolicy != "deny" && ag.PermissionPolicy != "allow_once" {
+			return fmt.Errorf("agent %q unsupported permission_policy %q: must be 'deny' or 'allow_once'", name, ag.PermissionPolicy)
+		}
+		if len(ag.MCPServers) > 0 && !c.Security.InjectMCPServers {
+			return fmt.Errorf("agent %q mcp_servers requires security.inject_mcp_servers=true", name)
+		}
+		for _, msName := range ag.MCPServers {
+			if msName == "*" {
+				continue
+			}
+			if _, ok := c.MCPServers[msName]; !ok {
+				return fmt.Errorf("agent %q references unknown mcp_servers entry %q", name, msName)
+			}
+		}
 		if ag.Enabled {
 			if name == "" || !filepath.IsAbs(ag.Command) {
 				return fmt.Errorf("enabled agent %q requires an absolute command path", name)
@@ -206,4 +258,31 @@ func (c *Config) ApplyDefaultsAndValidate() error {
 		}
 	}
 	return nil
+}
+
+func sameEndpoint(u *url.URL, listen, path string) bool {
+	lHost, lPort, err := net.SplitHostPort(listen)
+	if err != nil {
+		return false
+	}
+	uPort := u.Port()
+	if uPort == "" {
+		if u.Scheme == "https" {
+			uPort = "443"
+		} else {
+			uPort = "80"
+		}
+	}
+	if uPort != lPort {
+		return false
+	}
+	uHost := strings.ToLower(u.Hostname())
+	lHost = strings.ToLower(lHost)
+	loopback := func(h string) bool { return h == "127.0.0.1" || h == "localhost" || h == "::1" }
+	if uHost != lHost && !(loopback(uHost) && loopback(lHost)) {
+		return false
+	}
+	uPath := strings.TrimRight(u.Path, "/")
+	lPath := strings.TrimRight(path, "/")
+	return uPath == lPath
 }

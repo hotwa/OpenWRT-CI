@@ -35,28 +35,30 @@ const (
 )
 
 type Job struct {
-	ID             string    `json:"job_id"`
-	Agent          string    `json:"agent"`
-	Workspace      string    `json:"workspace"`
-	State          State     `json:"status"`
-	Phase          string    `json:"phase,omitempty"`
-	Error          string    `json:"error,omitempty"`
-	StopReason     string    `json:"stop_reason,omitempty"`
-	Output         string    `json:"-"`
-	OutputBytes    int       `json:"output_bytes"`
-	Truncated      bool      `json:"truncated"`
-	PermissionHits int       `json:"permission_denials"`
-	CgroupUsed     bool      `json:"cgroup_used"`
-	CgroupKillUsed bool      `json:"cgroup_kill_used"`
-	MemoryPeak     int64     `json:"memory_peak_bytes"`
-	ProtocolVer    int       `json:"acp_protocol_version,omitempty"`
-	AgentVersion   string    `json:"agent_info,omitempty"`
-	StderrTail     string    `json:"-"`
-	CreatedAt      time.Time `json:"created_at"`
-	FinishedAt     time.Time `json:"finished_at,omitempty"`
-	ElapsedSeconds float64   `json:"elapsed_seconds"`
-	cancel         context.CancelFunc
-	done           chan struct{}
+	ID               string    `json:"job_id"`
+	Agent            string    `json:"agent"`
+	Workspace        string    `json:"workspace"`
+	State            State     `json:"status"`
+	Phase            string    `json:"phase,omitempty"`
+	Error            string    `json:"error,omitempty"`
+	StopReason       string    `json:"stop_reason,omitempty"`
+	Output           string    `json:"-"`
+	OutputBytes      int       `json:"output_bytes"`
+	Truncated        bool      `json:"truncated"`
+	PermissionHits   int       `json:"permission_denials"`
+	PermissionAllows int       `json:"permission_allows,omitempty"`
+	MCPInjected      []string  `json:"mcp_servers_injected,omitempty"`
+	CgroupUsed       bool      `json:"cgroup_used"`
+	CgroupKillUsed   bool      `json:"cgroup_kill_used"`
+	MemoryPeak       int64     `json:"memory_peak_bytes"`
+	ProtocolVer      int       `json:"acp_protocol_version,omitempty"`
+	AgentVersion     string    `json:"agent_info,omitempty"`
+	StderrTail       string    `json:"-"`
+	CreatedAt        time.Time `json:"created_at"`
+	FinishedAt       time.Time `json:"finished_at,omitempty"`
+	ElapsedSeconds   float64   `json:"elapsed_seconds"`
+	cancel           context.CancelFunc
+	done             chan struct{}
 }
 
 func (j *Job) snapshot() Job {
@@ -174,6 +176,7 @@ func (m *Manager) runJob(ctx context.Context, cancel context.CancelFunc, j *Job,
 		AgentName:  j.Agent,
 		Agent:      ag,
 		Security:   m.cfg.Security,
+		MCPServers: m.cfg.MCPServers,
 		Cwd:        cwd,
 		Prompt:     prompt,
 		MaxOutput:  m.cfg.Jobs.MaxOutputBytes,
@@ -200,6 +203,8 @@ func (m *Manager) runJob(ctx context.Context, cancel context.CancelFunc, j *Job,
 	j.Truncated = res.Truncated
 	j.StopReason = res.StopReason
 	j.PermissionHits = res.PermissionHits
+	j.PermissionAllows = res.PermissionAllows
+	j.MCPInjected = res.MCPInjected
 	j.CgroupUsed = res.CgroupUsed
 	j.CgroupKillUsed = res.CgroupKillUsed
 	j.MemoryPeak = res.MemoryPeak

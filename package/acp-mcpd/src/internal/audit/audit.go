@@ -68,9 +68,26 @@ func New(path string, maxBytes int64, secrets ...string) (*Logger, error) {
 	return &Logger{path: path, maxBytes: maxBytes, secrets: secrets}, nil
 }
 
+func (l *Logger) AddSecret(secret string) {
+	if l == nil || len(secret) < 8 {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, existing := range l.secrets {
+		if existing == secret {
+			return
+		}
+	}
+	l.secrets = append(l.secrets, secret)
+}
+
 func (l *Logger) scrub(s string) string {
 	s = Redact(s)
-	for _, sec := range l.secrets {
+	l.mu.Lock()
+	secrets := append([]string(nil), l.secrets...)
+	l.mu.Unlock()
+	for _, sec := range secrets {
 		if sec != "" && len(sec) >= 8 {
 			s = strings.ReplaceAll(s, sec, "[REDACTED]")
 		}

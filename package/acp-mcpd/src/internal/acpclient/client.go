@@ -23,6 +23,7 @@ type RunRequest struct {
 	AgentName  string
 	Agent      config.AgentConfig
 	Security   config.SecurityConfig
+	MCPServers map[string]config.MCPServerConfig
 	Cwd        string
 	Prompt     string
 	MaxOutput  int
@@ -35,18 +36,20 @@ type RunRequest struct {
 }
 
 type RunResult struct {
-	Output         string
-	OutputBytes    int
-	Truncated      bool
-	StopReason     string
-	AgentVersion   string
-	ProtocolVer    int
-	CgroupUsed     bool
-	CgroupKillUsed bool
-	MemoryPeak     int64
-	PermissionHits int
-	StderrTail     string
-	Duration       time.Duration
+	Output           string
+	OutputBytes      int
+	Truncated        bool
+	StopReason       string
+	AgentVersion     string
+	ProtocolVer      int
+	CgroupUsed       bool
+	CgroupKillUsed   bool
+	MemoryPeak       int64
+	PermissionHits   int
+	PermissionAllows int
+	MCPInjected      []string
+	StderrTail       string
+	Duration         time.Duration
 }
 
 type cappedBuf struct {
@@ -87,9 +90,11 @@ type denyClient struct {
 	out        *cappedBuf
 	jobID      string
 	agentName  string
+	permPolicy string
 	audit      *audit.Logger
 	permMu     sync.Mutex
 	permHits   int
+	permAllows int
 	onProgress func(phase string, outputBytes int, memPeak int64)
 }
 
@@ -122,17 +127,36 @@ func (c *denyClient) WaitForTerminalExit(context.Context, acp.WaitForTerminalExi
 }
 
 func (c *denyClient) RequestPermission(_ context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
-	resp, decision := security.DenyPermission(req.Options)
-	c.permMu.Lock()
-	c.permHits++
-	c.permMu.Unlock()
+	var (
+		resp     acp.RequestPermissionResponse
+		decision string
+		event    = "permission_denied"
+	)
+	if c.permPolicy == "allow_once" {
+		resp, decision = security.AllowOncePermission(req.Options)
+		if decision == "allow_once" {
+			event = "permission_allowed"
+			c.permMu.Lock()
+			c.permAllows++
+			c.permMu.Unlock()
+		} else {
+			c.permMu.Lock()
+			c.permHits++
+			c.permMu.Unlock()
+		}
+	} else {
+		resp, decision = security.DenyPermission(req.Options)
+		c.permMu.Lock()
+		c.permHits++
+		c.permMu.Unlock()
+	}
 	if c.audit != nil {
 		c.audit.Log(audit.Event{
-			Event:   "permission_denied",
+			Event:   event,
 			JobID:   c.jobID,
 			Agent:   c.agentName,
 			Outcome: decision,
-			Meta:    map[string]any{"options_count": len(req.Options)},
+			Meta:    map[string]any{"options_count": len(req.Options), "policy": c.permPolicy},
 		})
 	}
 	return resp, nil
@@ -230,6 +254,7 @@ func Run(ctx context.Context, req RunRequest) (res RunResult, retErr error) {
 		out:        outBuf,
 		jobID:      req.JobID,
 		agentName:  req.AgentName,
+		permPolicy: security.EffectivePermissionPolicy(req.Security, req.Agent),
 		audit:      req.Audit,
 		onProgress: req.OnProgress,
 	}
@@ -242,7 +267,7 @@ func Run(ctx context.Context, req RunRequest) (res RunResult, retErr error) {
 			Fs:       acp.FileSystemCapabilities{ReadTextFile: false, WriteTextFile: false},
 			Terminal: false,
 		},
-		ClientInfo: &acp.Implementation{Name: "acp-mcpd", Version: "0.1.1"},
+		ClientInfo: &acp.Implementation{Name: "acp-mcpd", Version: "0.1.2"},
 	})
 	initCancel()
 	if err != nil {
@@ -256,10 +281,34 @@ func Run(ctx context.Context, req RunRequest) (res RunResult, retErr error) {
 		res.AgentVersion = initResp.AgentInfo.Name + " " + initResp.AgentInfo.Version
 	}
 
+	mcpServers, injectedNames, skippedNames, mcpSecrets, err := security.ResolveMCPServers(
+		req.Security,
+		req.MCPServers,
+		req.Agent,
+		initResp.AgentCapabilities.McpCapabilities,
+	)
+	if err != nil {
+		res.Duration = time.Since(start)
+		return res, fmt.Errorf("resolve mcp_servers: %w", err)
+	}
+	for _, sec := range mcpSecrets {
+		req.Audit.AddSecret(sec)
+	}
+	res.MCPInjected = injectedNames
+	if req.Audit != nil && (len(injectedNames) > 0 || len(skippedNames) > 0) {
+		req.Audit.Log(audit.Event{
+			Event:   "mcp_servers_injected",
+			JobID:   req.JobID,
+			Agent:   req.AgentName,
+			Outcome: "ok",
+			Meta:    map[string]any{"injected": injectedNames, "skipped": skippedNames},
+		})
+	}
+
 	sessCtx, sessCancel := context.WithTimeout(ctx, 30*time.Second)
 	sessResp, err := conn.NewSession(sessCtx, acp.NewSessionRequest{
 		Cwd:        req.Cwd,
-		McpServers: []acp.McpServer{},
+		McpServers: mcpServers,
 	})
 	sessCancel()
 	if err != nil {
@@ -321,6 +370,7 @@ func Run(ctx context.Context, req RunRequest) (res RunResult, retErr error) {
 	res.StderrTail = audit.Redact(stderrStr)
 	client.permMu.Lock()
 	res.PermissionHits = client.permHits
+	res.PermissionAllows = client.permAllows
 	client.permMu.Unlock()
 	res.Duration = time.Since(start)
 	return res, promptErr
