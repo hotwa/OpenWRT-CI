@@ -27,6 +27,7 @@ PI_HOME_DIR="$TARGET_FILES/root/.pi/agent"
 COMMANDCODE_ETC_DIR="$TARGET_FILES/etc/commandcode"
 
 COMMANDCODE_API_KEY="${COMMANDCODE_API_KEY:-}"
+COMMANDCODE_INJECT_CLI_AUTH="${COMMANDCODE_INJECT_CLI_AUTH:-false}"
 COMMANDCODE_MODELS_URL="${COMMANDCODE_MODELS_URL:-https://api.commandcode.ai/provider/v1/models}"
 # For tests: if set to a readable file, use it as the cache instead of fetching.
 COMMANDCODE_MODEL_CACHE_INPUT="${COMMANDCODE_MODEL_CACHE_INPUT:-}"
@@ -217,7 +218,12 @@ for dir in "$PI_ETC_DIR" "$PI_HOME_DIR"; do
 	patch_settings "$dir" "$DEFAULT_MODEL"
 done
 
-# CommandCode CLI home: auth.json only (the CLI manages its own settings).
-write_auth_file "$COMMANDCODE_ETC_DIR"
+# CommandCode CLI home: disabled by default so operators manage their own login
+# under persistent /data/commandcode/auth.json without build-time overwrite.
+if [ "$COMMANDCODE_INJECT_CLI_AUTH" = "true" ]; then
+	write_auth_file "$COMMANDCODE_ETC_DIR"
+else
+	log_info "skipped /etc/commandcode/auth.json (COMMANDCODE_INJECT_CLI_AUTH!=true; manage /data/commandcode/auth.json manually)"
+fi
 
 log_info "CommandCode zero-config provisioned: Pi defaultProvider=commandcode, defaultModel=$DEFAULT_MODEL (preferred flash-first), model cache embedded"
