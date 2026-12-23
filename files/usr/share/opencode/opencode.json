@@ -1,6 +1,33 @@
 {
   "permission": "allow",
   "provider": {
+    "magpie": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Magpie (127.0.0.1:3425)",
+      "options": {
+        "baseURL": "http://127.0.0.1:3425/v1",
+        "apiKey": "{file:/data/pi/agent/secrets/magpie-lan-api-key}"
+      },
+      "models": {
+        "group/automodel": {
+          "name": "[Router] Auto Model (Smart Multi-Cloud)",
+          "limit": {
+            "context": 262000,
+            "output": 128000
+          },
+          "modalities": {
+            "input": [
+              "text",
+              "image",
+              "pdf"
+            ],
+            "output": [
+              "text"
+            ]
+          }
+        }
+      }
+    },
     "commandcode": {
       "npm": "@ai-sdk/openai-compatible",
       "name": "CommandCode",
@@ -53,6 +80,6 @@
       }
     }
   },
-  "model": "commandcode/deepseek/deepseek-v4.1-flash",
-  "small_model": "commandcode/Qwen/Qwen3.8-Flash"
+  "model": "magpie/group/automodel",
+  "small_model": "magpie/group/automodel"
 }

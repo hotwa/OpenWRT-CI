@@ -9,7 +9,7 @@ grep -qx 'PKGARCH:=all' "$PKG/Makefile"
 grep -q '+libstdcpp +libgcc +ca-bundle +curl' "$PKG/Makefile"
 grep -q "option version 'v19.8.6'" "$PKG/files/etc/config/omp-runtime"
 grep -q "option sha256 '5cdf7ada1f740daa840b324d1bc2d4b81719ce5d02df8fbacbd612af64620c25'" "$PKG/files/etc/config/omp-runtime"
-grep -q 'local-no-key' "$PKG/files/etc/omp/models.yml"
+grep -q '!cat /data/pi/agent/secrets/magpie-lan-api-key' "$PKG/files/etc/omp/models.yml"
 ! grep -Eq '^export PI_CODING_AGENT_DIR' "$PKG/files/etc/profile.d/27-omp.sh" "$PKG/files/usr/bin/omp"
 grep -qx '/etc/config/omp-runtime' "$PKG/files/lib/upgrade/keep.d/omp-runtime"
 grep -qx '/etc/omp/models.yml' "$PKG/files/lib/upgrade/keep.d/omp-runtime"
@@ -84,7 +84,7 @@ OMP_DATA_ROOT="$TMP/data" OMP_PROC_MOUNTS="$TMP/mounts.ok" OMP_ROOT_HOME="$TMP/r
 [ -L "$TMP/root/.omp" ]
 [ "$(readlink "$TMP/root/.omp")" = "$TMP/data/omp" ]
 [ "$(stat -c '%a' "$TMP/data/omp/agent/models.yml")" = "600" ]
-grep -q 'local-no-key' "$TMP/data/omp/agent/models.yml"
+grep -q '!cat /data/pi/agent/secrets/magpie-lan-api-key' "$TMP/data/omp/agent/models.yml"
 
 # Existing user models.yml must never be overwritten
 printf '# user-keep\n' >> "$TMP/data/omp/agent/models.yml"

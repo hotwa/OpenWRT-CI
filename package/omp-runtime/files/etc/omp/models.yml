@@ -1,10 +1,18 @@
-# Default oh-my-pi (omp) provider template pointing at local Magpie gateway.
-# Placeholder apiKey avoids storing any real provider secrets in firmware.
+# Magpie gateway provider (real key via !cat, 0600 secret shared with pi/opencode).
 providers:
   magpie:
     baseUrl: http://127.0.0.1:3425/v1
     api: openai-completions
-    apiKey: local-no-key
+    apiKey: "!cat /data/pi/agent/secrets/magpie-lan-api-key"
+    compat:
+      supportsStore: false
+      supportsDeveloperRole: false
+      maxTokensField: max_tokens
     models:
       - id: group/automodel
-        name: Magpie Auto Model
+        name: "[Router] Auto Model (Smart Multi-Cloud)"
+        input: [text, image]
+        reasoning: true
+        contextWindow: 262000
+        maxTokens: 128000
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }

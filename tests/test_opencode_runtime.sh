@@ -388,7 +388,7 @@ if [ -f "$CONFIG_FILE" ]; then
 
 	# Default model set
 	grep -Fq '"model"' "$CONFIG_FILE" && pass "opencode.json has default model" || fail "opencode.json has default model"
-	grep -Fq 'commandcode/deepseek/deepseek-v4.1-flash' "$CONFIG_FILE" && pass "opencode.json default model is CommandCode DeepSeek V4.1 Flash" || fail "opencode.json default model is CommandCode DeepSeek V4.1 Flash"
+	grep -Fq '"model": "magpie/group/automodel"' "$CONFIG_FILE" && pass "opencode.json default model is Magpie group/automodel" || fail "opencode.json default model is Magpie group/automodel"
 	grep -Fq '"local-sglang"' "$CONFIG_FILE" && pass "opencode.json has local SGLang fallback provider" || fail "opencode.json has local SGLang fallback provider"
 	grep -Fq 'http://192.168.11.159:8101/v1' "$CONFIG_FILE" && pass "local SGLang fallback uses port 8101" || fail "local SGLang fallback uses port 8101"
 	grep -Fq '"Qwen3.8-Flash-Next"' "$CONFIG_FILE" && pass "local SGLang fallback uses Qwen3.8 Flash Next" || fail "local SGLang fallback uses Qwen3.8 Flash Next"

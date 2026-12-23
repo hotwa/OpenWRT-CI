@@ -86,7 +86,8 @@ start() {
 		if [ -f "$CONFIG_FILE" ] && \
 			[ -f "$OPENCODE_TEMPLATE" ] && \
 			{ ! grep -q '"commandcode"' "$CONFIG_FILE" 2>/dev/null || \
-			  ! grep -q '"local-sglang"' "$CONFIG_FILE" 2>/dev/null; }; then
+			  ! grep -q '"local-sglang"' "$CONFIG_FILE" 2>/dev/null || \
+			  ! grep -q '"magpie"' "$CONFIG_FILE" 2>/dev/null; }; then
 			cp -p "$CONFIG_FILE" \
 				"$CONFIG_FILE.bak.$(date +%Y%m%d%H%M%S 2>/dev/null || echo pre-commandcode)"
 			cp "$OPENCODE_TEMPLATE" "$CONFIG_FILE"

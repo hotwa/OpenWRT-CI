@@ -28,6 +28,7 @@ COMMANDCODE_ETC_DIR="$TARGET_FILES/etc/commandcode"
 
 COMMANDCODE_API_KEY="${COMMANDCODE_API_KEY:-}"
 COMMANDCODE_INJECT_CLI_AUTH="${COMMANDCODE_INJECT_CLI_AUTH:-false}"
+COMMANDCODE_SET_PI_DEFAULT="${COMMANDCODE_SET_PI_DEFAULT:-false}"
 COMMANDCODE_MODELS_URL="${COMMANDCODE_MODELS_URL:-https://api.commandcode.ai/provider/v1/models}"
 # For tests: if set to a readable file, use it as the cache instead of fetching.
 COMMANDCODE_MODEL_CACHE_INPUT="${COMMANDCODE_MODEL_CACHE_INPUT:-}"
@@ -215,7 +216,11 @@ log_info "selected default model from catalog: $DEFAULT_MODEL"
 for dir in "$PI_ETC_DIR" "$PI_HOME_DIR"; do
 	[ -d "$dir" ] || continue
 	write_auth_file "$dir"
-	patch_settings "$dir" "$DEFAULT_MODEL"
+	if [ "$COMMANDCODE_SET_PI_DEFAULT" = "true" ]; then
+		patch_settings "$dir" "$DEFAULT_MODEL"
+	else
+		log_info "kept existing Pi defaultProvider/defaultModel in $dir/settings.json (COMMANDCODE_SET_PI_DEFAULT!=true)"
+	fi
 done
 
 # CommandCode CLI home: disabled by default so operators manage their own login
