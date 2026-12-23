@@ -85,6 +85,7 @@ start() {
 		# replace with the firmware default. Idempotent once both are present.
 		if [ -f "$CONFIG_FILE" ] && \
 			[ -f "$OPENCODE_TEMPLATE" ] && \
+			! cmp -s "$OPENCODE_TEMPLATE" "$CONFIG_FILE" 2>/dev/null && \
 			{ ! grep -q '"commandcode"' "$CONFIG_FILE" 2>/dev/null || \
 			  ! grep -q '"local-sglang"' "$CONFIG_FILE" 2>/dev/null || \
 			  ! grep -q '"magpie"' "$CONFIG_FILE" 2>/dev/null; }; then

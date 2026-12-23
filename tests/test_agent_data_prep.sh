@@ -33,7 +33,10 @@ cat > "$FW/pi/agent/auth.json" <<'JSON'
 {"apiKey":"firmware-key-123"}
 JSON
 printf '%s\n' '{"apiKey":"firmware-cc-key-456"}' > "$FW/commandcode/auth.json"
-printf '%s\n' '{"permission":"allow","provider":{"commandcode":{"options":{"apiKey":"{env:COMMANDCODE_API_KEY}"}},"local-sglang":{"options":{}}}}' > "$SHARE/opencode/opencode.json"
+mkdir -p "$DATA/pi/agent/secrets"
+printf "dummy-fixture-key" > "$DATA/pi/agent/secrets/magpie-lan-api-key"
+chmod 0644 "$DATA/pi/agent/secrets/magpie-lan-api-key"
+printf '%s\n' '{"permission":"allow","provider":{"magpie":{"options":{"baseURL":"http://127.0.0.1:3425/v1"}},"commandcode":{"options":{"apiKey":"{env:COMMANDCODE_API_KEY}"}},"local-sglang":{"options":{}}}}' > "$SHARE/opencode/opencode.json"
 printf '%s\n' '# OpenWrt agent role card' > "$FW/multica/openwrt-agent.md"
 
 # Simulate an overlay-only /root/.pi from the pre-/data era.
@@ -219,8 +222,11 @@ check "/root/.npm is symlink to /data/cache/npm" test -L "$ROOT/.npm"
 check "/root/.npm target is /data/cache/npm" test "$(readlink "$ROOT/.npm")" = "$DATA/cache/npm"
 check "legacy overlay npm cache migrated into /data" cmp -s "$ROOT/.npm/_cacache/content-v2/blob" "$DATA/cache/npm/_cacache/content-v2/blob"
 check "/root/.config/opencode symlink created" test -L "$ROOT/.config/opencode"
-check "opencode config seeded from firmware share template" cmp -s "$SHARE/opencode/opencode.json" "$DATA/opencode/config/opencode.json"
+check "opencode canonical config seeded from firmware share template" cmp -s "$SHARE/opencode/opencode.json" "$DATA/opencode/config/opencode/opencode.json"
+check "opencode flat config is symlink to nested canonical file" test -L "$DATA/opencode/config/opencode.json"
+check "opencode flat symlink target is opencode/opencode.json" test "$(readlink "$DATA/opencode/config/opencode.json")" = "opencode/opencode.json"
 check "multica role card copied" cmp -s "$FW/multica/openwrt-agent.md" "$DATA/multica/openwrt-agent.md"
+check "magpie secret tightened to 0600" test "$(stat -c '%a' "$DATA/pi/agent/secrets/magpie-lan-api-key")" = "600"
 check "old overlay settings migrated into /data/pi/agent" grep -q '"defaultProvider": "openai"' "$DATA/pi/agent/settings.json"
 check "Pi settings preserve user fields and merge all firmware packages" pi_settings_preserved_and_merged
 check "Pi settings merge preserves restrictive file mode" test "$(stat -c '%a' "$DATA/pi/agent/settings.json")" = 600

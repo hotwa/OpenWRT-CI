@@ -472,6 +472,7 @@ start() {
 				chmod 0644 "$oc_canonical" 2>/dev/null || true
 		fi
 		if [ -f "$oc_canonical" ] && \
+			! cmp -s "$FIRMWARE_SHARE/opencode/opencode.json" "$oc_canonical" 2>/dev/null && \
 			{ ! grep -q '"commandcode"' "$oc_canonical" 2>/dev/null || \
 			  ! grep -q '"local-sglang"' "$oc_canonical" 2>/dev/null || \
 			  ! grep -q '"magpie"' "$oc_canonical" 2>/dev/null; }; then
