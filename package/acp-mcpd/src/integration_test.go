@@ -236,3 +236,121 @@ func TestSecurityAndLifecycle(t *testing.T) {
 		t.Fatal("expected allow_always rejection")
 	}
 }
+
+func TestAllowOnceAndMCPInjection(t *testing.T) {
+	fakeBin := buildFake(t)
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "ws")
+	if err := os.MkdirAll(ws, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mcpTok := "owrt-mcp-secret-token-xyz-7890"
+	mcpTokFile := filepath.Join(dir, "owrt.token")
+	if err := os.WriteFile(mcpTokFile, []byte(mcpTok), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	auditPath := filepath.Join(dir, "audit.jsonl")
+	tok := "test-bearer-token-option-a-123456"
+	cfg := &config.Config{
+		Server: config.ServerConfig{Listen: "127.0.0.1:18791", Path: "/mcp", TokenFile: "/unused", MaxRequestBytes: 65536},
+		Jobs:   config.JobsConfig{MaxConcurrency: 1, MaxQueue: 0, DefaultTimeoutSeconds: 10, MaxTimeoutSeconds: 30, CancelGraceSeconds: 1, KillGraceSeconds: 1, MaxOutputBytes: 4096, HistoryLimit: 16, ResultTTLSeconds: 60},
+		Security: config.SecurityConfig{
+			PermissionPolicy: "deny",
+			InjectMCPServers: true,
+		},
+		Cgroup:     config.CgroupConfig{Enabled: false},
+		Audit:      config.AuditConfig{Path: auditPath, MaxBytes: 1024 * 1024},
+		Workspaces: map[string]config.WorkspaceConfig{"ok": {Root: ws}},
+		MCPServers: map[string]config.MCPServerConfig{
+			"openwrt-mcp": {Type: "http", URL: "http://127.0.0.1:8730/mcp", BearerTokenFile: mcpTokFile},
+			"local-tool":  {Type: "stdio", Command: "/bin/true"},
+		},
+		Agents: map[string]config.AgentConfig{
+			"omp": {
+				Enabled:          true,
+				Command:          fakeBin,
+				Home:             filepath.Join(dir, "omp-home"),
+				PermissionPolicy: "allow_once",
+				MCPServers:       []string{"*"},
+			},
+			"deny_agent": {
+				Enabled: true,
+				Command: fakeBin,
+				Home:    filepath.Join(dir, "deny-home"),
+			},
+		},
+	}
+	if err := cfg.ApplyDefaultsAndValidate(); err != nil {
+		t.Fatal(err)
+	}
+	aud, err := audit.New(auditPath, 1024*1024, tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := jobs.NewManager(cfg, aud)
+	defer mgr.Shutdown(3 * time.Second)
+	ts := httptest.NewServer(mcpserver.NewHandler(cfg, mgr, aud, tok))
+	defer ts.Close()
+	mcpURL := ts.URL + "/mcp"
+
+	runPrompt := func(agent, prompt string) map[string]any {
+		t.Helper()
+		isErr, sub := callTool(t, mcpURL, tok, 10, "coding_submit", map[string]any{
+			"agent":     agent,
+			"workspace": "ok",
+			"prompt":    prompt,
+		})
+		if isErr {
+			t.Fatalf("submit %s/%s failed: %v", agent, prompt, sub)
+		}
+		jid := sub["job_id"].(string)
+		waitJob(t, mcpURL, tok, jid)
+		isErr, res := callTool(t, mcpURL, tok, 11, "coding_result", map[string]any{"job_id": jid, "wait_seconds": 0})
+		if isErr {
+			t.Fatalf("result %s/%s failed: %v", agent, prompt, res)
+		}
+		return res
+	}
+
+	// omp gets allow_once (never allow_always) and all configured MCP servers
+	r1 := runPrompt("omp", "perm_allow_first")
+	if r1["output"] != "RESULT=selected:opt_once" {
+		t.Fatalf("omp perm_allow_first got %v", r1["output"])
+	}
+	if int(r1["permission_allows"].(float64)) != 1 || int(r1["permission_denials"].(float64)) != 0 {
+		t.Fatalf("unexpected omp perm counts: allows=%v denials=%v", r1["permission_allows"], r1["permission_denials"])
+	}
+
+	r2 := runPrompt("omp", "perm_allow_always_only")
+	if r2["output"] != "RESULT=cancelled" {
+		t.Fatalf("omp perm_allow_always_only got %v, want cancelled", r2["output"])
+	}
+
+	r3 := runPrompt("omp", "mcp_check")
+	if got, _ := r3["output"].(string); got != "MCP=stdio:local-tool,http:openwrt-mcp" {
+		t.Fatalf("omp mcp_check got %q", got)
+	}
+
+	// deny_agent stays deny-by-default with zero injected MCP servers
+	r4 := runPrompt("deny_agent", "perm_allow_first")
+	if r4["output"] != "RESULT=selected:opt_reject" {
+		t.Fatalf("deny_agent perm_allow_first got %v", r4["output"])
+	}
+	r5 := runPrompt("deny_agent", "mcp_check")
+	if r5["output"] != "MCP=" {
+		t.Fatalf("deny_agent mcp_check got %v, want empty", r5["output"])
+	}
+
+	// Audit must log events without leaking either bearer token
+	audRaw, err := os.ReadFile(auditPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	audStr := string(audRaw)
+	if !strings.Contains(audStr, "mcp_servers_injected") || !strings.Contains(audStr, "permission_allowed") {
+		t.Fatalf("audit missing expected Option A events:\n%s", audStr)
+	}
+	if strings.Contains(audStr, mcpTok) || strings.Contains(audStr, tok) {
+		t.Fatal("audit leaked bearer token!")
+	}
+}

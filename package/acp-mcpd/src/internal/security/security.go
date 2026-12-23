@@ -173,3 +173,190 @@ func DenyPermission(options []acp.PermissionOption) (acp.RequestPermissionRespon
 		Outcome: acp.NewRequestPermissionOutcomeCancelled(),
 	}, "cancelled"
 }
+
+func EffectivePermissionPolicy(sec config.SecurityConfig, ag config.AgentConfig) string {
+	if ag.PermissionPolicy != "" {
+		return ag.PermissionPolicy
+	}
+	if sec.PermissionPolicy != "" {
+		return sec.PermissionPolicy
+	}
+	return "deny"
+}
+
+// AllowOncePermission selects only PermissionOptionKindAllowOnce; it never selects allow_always.
+// If no allow_once option is offered, it falls back to DenyPermission.
+func AllowOncePermission(options []acp.PermissionOption) (acp.RequestPermissionResponse, string) {
+	for _, opt := range options {
+		if opt.Kind == acp.PermissionOptionKindAllowOnce {
+			return acp.RequestPermissionResponse{
+				Outcome: acp.NewRequestPermissionOutcomeSelected(opt.OptionId),
+			}, "allow_once"
+		}
+	}
+	return DenyPermission(options)
+}
+
+func readBearerTokenFile(path string) (string, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return "", fmt.Errorf("stat bearer_token_file: %w", err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return "", fmt.Errorf("refusing symlinked bearer_token_file: %s", path)
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("bearer_token_file is not a regular file: %s", path)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read bearer_token_file: %w", err)
+	}
+	tok := strings.TrimSpace(string(b))
+	if tok == "" {
+		return "", fmt.Errorf("bearer_token_file is empty: %s", path)
+	}
+	return tok, nil
+}
+
+// ResolveMCPServers builds ACP session/new McpServer entries for an agent based on explicit config
+// and negotiated agent MCP capabilities. Returned secrets must be registered with audit scrubbing.
+func ResolveMCPServers(
+	sec config.SecurityConfig,
+	all map[string]config.MCPServerConfig,
+	ag config.AgentConfig,
+	caps acp.McpCapabilities,
+) (servers []acp.McpServer, injected []string, skipped []string, secrets []string, err error) {
+	servers = []acp.McpServer{}
+	if !sec.InjectMCPServers || len(ag.MCPServers) == 0 || len(all) == 0 {
+		return servers, nil, nil, nil, nil
+	}
+	wildcard := false
+	var names []string
+	seen := make(map[string]bool)
+	for _, n := range ag.MCPServers {
+		if n == "*" {
+			wildcard = true
+			break
+		}
+		if !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	if wildcard {
+		names = make([]string, 0, len(all))
+		for n := range all {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+	}
+	for _, name := range names {
+		ms, ok := all[name]
+		if !ok {
+			return nil, nil, nil, nil, fmt.Errorf("unknown mcp_servers entry %q", name)
+		}
+		switch ms.Type {
+		case "http":
+			if !caps.Http {
+				if wildcard {
+					skipped = append(skipped, name+":http_unsupported")
+					continue
+				}
+				return nil, nil, nil, nil, fmt.Errorf("agent does not advertise mcpCapabilities.http required by %q", name)
+			}
+			hdrs, tok, herr := buildMCPHeaders(ms)
+			if herr != nil {
+				return nil, nil, nil, nil, fmt.Errorf("mcp_servers.%s: %w", name, herr)
+			}
+			if tok != "" {
+				secrets = append(secrets, tok)
+			}
+			servers = append(servers, acp.McpServer{
+				Http: &acp.McpServerHttpInline{
+					Type:    "http",
+					Name:    name,
+					Url:     ms.URL,
+					Headers: hdrs,
+				},
+			})
+			injected = append(injected, name)
+		case "sse":
+			if !caps.Sse {
+				if wildcard {
+					skipped = append(skipped, name+":sse_unsupported")
+					continue
+				}
+				return nil, nil, nil, nil, fmt.Errorf("agent does not advertise mcpCapabilities.sse required by %q", name)
+			}
+			hdrs, tok, herr := buildMCPHeaders(ms)
+			if herr != nil {
+				return nil, nil, nil, nil, fmt.Errorf("mcp_servers.%s: %w", name, herr)
+			}
+			if tok != "" {
+				secrets = append(secrets, tok)
+			}
+			servers = append(servers, acp.McpServer{
+				Sse: &acp.McpServerSseInline{
+					Type:    "sse",
+					Name:    name,
+					Url:     ms.URL,
+					Headers: hdrs,
+				},
+			})
+			injected = append(injected, name)
+		case "stdio":
+			args := ms.Args
+			if args == nil {
+				args = []string{}
+			}
+			envs := make([]acp.EnvVariable, 0, len(ms.Env))
+			ekeys := make([]string, 0, len(ms.Env))
+			for k := range ms.Env {
+				ekeys = append(ekeys, k)
+			}
+			sort.Strings(ekeys)
+			for _, k := range ekeys {
+				envs = append(envs, acp.EnvVariable{Name: k, Value: ms.Env[k]})
+			}
+			servers = append(servers, acp.McpServer{
+				Stdio: &acp.McpServerStdio{
+					Name:    name,
+					Command: ms.Command,
+					Args:    args,
+					Env:     envs,
+				},
+			})
+			injected = append(injected, name)
+		default:
+			return nil, nil, nil, nil, fmt.Errorf("mcp_servers.%s unsupported type %q", name, ms.Type)
+		}
+	}
+	return servers, injected, skipped, secrets, nil
+}
+
+func buildMCPHeaders(ms config.MCPServerConfig) ([]acp.HttpHeader, string, error) {
+	hmap := make(map[string]string, len(ms.Headers)+1)
+	for k, v := range ms.Headers {
+		hmap[k] = v
+	}
+	var tok string
+	if ms.BearerTokenFile != "" {
+		var err error
+		tok, err = readBearerTokenFile(ms.BearerTokenFile)
+		if err != nil {
+			return nil, "", err
+		}
+		hmap["Authorization"] = "Bearer " + tok
+	}
+	keys := make([]string, 0, len(hmap))
+	for k := range hmap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]acp.HttpHeader, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, acp.HttpHeader{Name: k, Value: hmap[k]})
+	}
+	return out, tok, nil
+}

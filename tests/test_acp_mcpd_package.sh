@@ -7,7 +7,7 @@ PKG="$ROOT_DIR/package/acp-mcpd"
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 
 # 1) Packaging and per-device boundaries (never pollute Config/GENERAL.txt)
-grep -qx 'PKG_VERSION:=0.1.1' "$PKG/Makefile"
+grep -qx 'PKG_VERSION:=0.1.2' "$PKG/Makefile"
 grep -q 'golang-package.mk' "$PKG/Makefile"
 grep -q 'acp-mcpd-prepare' "$PKG/Makefile"
 grep -q 'acp-mcpd-ctl' "$PKG/Makefile"

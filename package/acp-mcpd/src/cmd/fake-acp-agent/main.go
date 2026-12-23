@@ -15,7 +15,8 @@ import (
 )
 
 type fakeAgent struct {
-	conn *acp.AgentSideConnection
+	conn     *acp.AgentSideConnection
+	mcpNames []string
 }
 
 func (a *fakeAgent) Authenticate(context.Context, acp.AuthenticateRequest) (acp.AuthenticateResponse, error) {
@@ -47,9 +48,23 @@ func (a *fakeAgent) Initialize(context.Context, acp.InitializeRequest) (acp.Init
 		ProtocolVersion: acp.ProtocolVersionNumber,
 		AgentInfo:       &acp.Implementation{Name: "fake-acp-agent", Version: "0.1.0"},
 		AuthMethods:     []acp.AuthMethod{},
+		AgentCapabilities: acp.AgentCapabilities{
+			McpCapabilities: acp.McpCapabilities{Http: true, Sse: true},
+		},
 	}, nil
 }
-func (a *fakeAgent) NewSession(context.Context, acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+func (a *fakeAgent) NewSession(_ context.Context, req acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+	a.mcpNames = nil
+	for _, s := range req.McpServers {
+		switch {
+		case s.Http != nil:
+			a.mcpNames = append(a.mcpNames, "http:"+s.Http.Name)
+		case s.Sse != nil:
+			a.mcpNames = append(a.mcpNames, "sse:"+s.Sse.Name)
+		case s.Stdio != nil:
+			a.mcpNames = append(a.mcpNames, "stdio:"+s.Stdio.Name)
+		}
+	}
 	return acp.NewSessionResponse{SessionId: "sess_fake_1"}, nil
 }
 func (a *fakeAgent) Cancel(context.Context, acp.CancelNotification) error {
@@ -127,6 +142,8 @@ func (a *fakeAgent) Prompt(ctx context.Context, req acp.PromptRequest) (acp.Prom
 			n = 4096
 		}
 		send(strings.Repeat("A", n))
+	case strings.HasPrefix(text, "mcp_check"):
+		send("MCP=" + strings.Join(a.mcpNames, ","))
 	case strings.HasPrefix(text, "env_check"):
 		_, hasSecret := os.LookupEnv("PARENT_SECRET_SHOULD_NOT_LEAK")
 		send(fmt.Sprintf("PARENT_SECRET=%v WORKER=%s", hasSecret, os.Getenv("ACP_MCPD_WORKER")))
