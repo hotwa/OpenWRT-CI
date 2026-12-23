@@ -111,10 +111,20 @@ for dir in "$CASE_ROOT/etc/pi/agent" "$CASE_ROOT/root/.pi/agent"; do
   [ "$(jq -r '.packages[0]' "$dir/settings.json")" = "npm:pi-commandcode-provider" ]
 done
 
-# CommandCode CLI auth.json must also be written so cmd / cmdc works zero-config.
-[ -f "$CASE_ROOT/etc/commandcode/auth.json" ] || { echo "missing /etc/commandcode/auth.json"; exit 1; }
-[ "$(jq -r .apiKey "$CASE_ROOT/etc/commandcode/auth.json")" = "user_abc123def456" ]
-[ "$(stat -c '%a' "$CASE_ROOT/etc/commandcode/auth.json")" = "600" ]
+# CommandCode CLI auth.json must NOT be written by default (user manages /data/commandcode/auth.json).
+[ ! -e "$CASE_ROOT/etc/commandcode/auth.json" ] || { echo "FAIL: /etc/commandcode/auth.json should not be injected by default"; exit 1; }
+# Opt-in still works when COMMANDCODE_INJECT_CLI_AUTH=true is set explicitly.
+OPT_IN_ROOT="$(mktemp -d)"
+trap 'rm -rf "$CASE_ROOT" "$OPT_IN_ROOT"' EXIT
+mkdir -p "$OPT_IN_ROOT/etc/pi/agent"
+write_settings "$OPT_IN_ROOT/etc/pi/agent"
+COMMANDCODE_API_KEY="user_optin123456" \
+  COMMANDCODE_INJECT_CLI_AUTH="true" \
+  COMMANDCODE_MODELS_URL="http://127.0.0.1:1/models" \
+  bash "$CONFIG_SCRIPT" "$OPT_IN_ROOT"
+[ -f "$OPT_IN_ROOT/etc/commandcode/auth.json" ] || { echo "missing opt-in /etc/commandcode/auth.json"; exit 1; }
+[ "$(jq -r .apiKey "$OPT_IN_ROOT/etc/commandcode/auth.json")" = "user_optin123456" ]
+[ "$(stat -c '%a' "$OPT_IN_ROOT/etc/commandcode/auth.json")" = "600" ]
 
 # Test 3: malformed key prefix is rejected.
 if COMMANDCODE_API_KEY="sk-bad-prefix" bash "$CONFIG_SCRIPT" "$CASE_ROOT" 2>/dev/null; then
