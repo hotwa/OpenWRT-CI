@@ -1,0 +1,26 @@
+#!/bin/sh
+# Old firmware upgrades may leave a stale /etc/profile.d/22-opencode.sh in
+# overlay that globally exports XDG_* into /data/opencode/* and shadows the
+# clean /rom copy.  Replace only that exact firmware-shipped legacy file so
+# custom administrator edits remain untouched.
+
+set -u
+
+ETC_PROFILE="${OPENCODE_PROFILE_ETC:-/etc/profile.d/22-opencode.sh}"
+ROM_PROFILE="${OPENCODE_PROFILE_ROM:-/rom/etc/profile.d/22-opencode.sh}"
+
+[ -f "$ROM_PROFILE" ] || exit 0
+[ -f "$ETC_PROFILE" ] && [ ! -L "$ETC_PROFILE" ] || exit 0
+cmp -s "$ROM_PROFILE" "$ETC_PROFILE" 2>/dev/null && exit 0
+
+if grep -Fq 'export XDG_CONFIG_HOME=/data/opencode/config' "$ETC_PROFILE" 2>/dev/null && \
+   grep -Fq 'export XDG_STATE_HOME=/data/opencode/state' "$ETC_PROFILE" 2>/dev/null && \
+   grep -Fq 'export OPENCODE_DISABLE_LSP_DOWNLOAD=1' "$ETC_PROFILE" 2>/dev/null; then
+	tmp="${ETC_PROFILE}.tmp.$$"
+	cp -f "$ROM_PROFILE" "$tmp" || { rm -f "$tmp"; exit 1; }
+	chmod 0644 "$tmp" 2>/dev/null || true
+	mv -f "$tmp" "$ETC_PROFILE" || { rm -f "$tmp"; exit 1; }
+	command -v logger >/dev/null 2>&1 && logger -t sync-opencode-profile "synced stale overlay $ETC_PROFILE from $ROM_PROFILE" || true
+fi
+
+exit 0
