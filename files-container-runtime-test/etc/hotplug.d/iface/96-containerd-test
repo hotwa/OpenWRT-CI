@@ -10,6 +10,12 @@ esac
 service="${CONTAINERD_TEST_SERVICE:-/etc/init.d/containerd-test}"
 [ -x "$service" ] || exit 0
 "$service" enabled >/dev/null 2>&1 || exit 0
+# The normal S95 boot attempt registers the service even if it cannot open
+# an instance. Earlier netifd events must not race that first attempt.
+if ! "$service" info 2>/dev/null | jsonfilter -e "@['${service##*/}']" >/dev/null 2>&1; then
+	logger -t containerd-test "network event ${ACTION}/${INTERFACE:-unknown}: deferring first start to S95" 2>/dev/null || true
+	exit 0
+fi
 "$service" running >/dev/null 2>&1 && exit 0
 logger -t containerd-test "network event ${ACTION}: retrying inactive runtime readiness" 2>/dev/null || true
 "$service" start

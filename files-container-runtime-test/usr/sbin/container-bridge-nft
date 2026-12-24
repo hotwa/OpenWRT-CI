@@ -96,7 +96,7 @@ candidate_inventory_is_safe() {
 				if ($i == "via") via = 1
 			}
 			protected = device == lan || device == "br-lan" || device == "tailscale0" ||
-			            device == "nikki" || device ~ /^tun/
+			            device == "nikki" || device ~ /^(tun|wg)/
 			if (device != "" && device != bridge && (!via || protected) && overlaps(prefix)) conflict = 1
 		}
 		END { exit conflict ? 1 : 0 }
@@ -112,17 +112,29 @@ candidate_route_is_safe() {
 	# A candidate must not be routed into LAN, Tailnet, Nikki, or another
 	# directly connected interface. A normal default route is safe because the
 	# nft policy owns the later masquerade/mark decision.
+	local cr
+	cr="$(printf '\r')"
 	for query in ""; do
 		route="$(LC_ALL=C $IP_CMD -4 route get "$gateway" $query 2>&1 || true)"
+		while :; do
+			case "$route" in
+				*' '|*'	'|*"$cr") route="${route%?}" ;;
+				*) break ;;
+			esac
+		done
 		[ -n "$route" ] || return 1
 		# Pad the final token so protected devices also match at end-of-line.
 		case "$route " in
-			unreachable*|"RTNETLINK answers: Network is unreachable "|"ip: RTNETLINK answers: Network is unreachable ")
+			unreachable*|\
+			"RTNETLINK answers: Network unreachable "|\
+			"RTNETLINK answers: Network is unreachable "|\
+			"ip: RTNETLINK answers: Network unreachable "|\
+			"ip: RTNETLINK answers: Network is unreachable ")
 				# No route, or an unresolved PPPoE default, is not by itself
 				# an explicit policy. The table inventory above already rejects
 				# overlapping negative/connected routes, even without a WAN.
 				;;
-			*" dev $lan "*|*" dev br-lan "*|*" dev tailscale0 "*|*" dev nikki "*|*" dev tun"*)
+			*" dev $lan "*|*" dev br-lan "*|*" dev tailscale0 "*|*" dev nikki "*|*" dev tun"*|*" dev wg"*)
 				return 1
 				;;
 			*" dev $BRIDGE "*)

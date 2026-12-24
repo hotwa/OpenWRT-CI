@@ -389,6 +389,113 @@ printf '10.250.0.0/24\n' > "$SUBNET_FILE"
 assert_subnet "default route + local route not on our bridge -> reject persisted" "" 0
 
 # ===========================================================================
+# 9. iproute2 7.3.0 / musl "Network unreachable" variants & boot race cases
+# ===========================================================================
+
+# 9a. musl iproute2 7.3.0 stderr ("Network unreachable", no "is")
+setup_case "09a-musl-network-unreachable-stderr"
+export MOCK_IP_ROUTE_ERROR="RTNETLINK answers: Network unreachable"
+assert_subnet "no WAN route with musl iproute2 7.3.0 stderr -> allow" "10.250.0.0/24" 1
+
+# 9b. musl BusyBox ip stderr ("ip: RTNETLINK answers: Network unreachable")
+setup_case "09b-musl-busybox-network-unreachable-stderr"
+export MOCK_IP_ROUTE_ERROR="ip: RTNETLINK answers: Network unreachable"
+assert_subnet "no WAN route with musl BusyBox ip stderr -> allow" "10.250.0.0/24" 1
+
+# 9c. Trailing whitespace/CR in Network unreachable stderr
+setup_case "09c-musl-network-unreachable-trailing-space"
+export MOCK_IP_ROUTE_ERROR="RTNETLINK answers: Network unreachable   "
+assert_subnet "musl Network unreachable with trailing spaces -> allow" "10.250.0.0/24" 1
+
+# 9d. RE-CS-02 early-boot exact scenario: LAN up, PPPoE not up yet, persisted 10.250.0.0/24
+setup_case "09d-recs02-lan-only-no-wan-persisted"
+export MOCK_IP_ROUTES="192.168.11.0/24 dev br-lan proto kernel scope link src 192.168.11.1"
+export MOCK_IP_ROUTE_ERROR="RTNETLINK answers: Network unreachable"
+printf '10.250.0.0/24
+' > "$SUBNET_FILE"
+assert_subnet "LAN-only table without WAN default preserves persisted 10.250.0.0/24" "10.250.0.0/24" 1
+
+# 9e. Normal PPPoE via-peer default route (RE-CS-02 post-PPPoE state)
+setup_case "09e-pppoe-via-peer-default"
+export MOCK_IP_ROUTES="default via 122.205.79.254 dev pppoe-wan proto static
+192.168.11.0/24 dev br-lan proto kernel scope link src 192.168.11.1"
+export MOCK_IP_ROUTE_GET="10.250.0.1 via 122.205.79.254 dev pppoe-wan src 122.205.70.18 uid 0 "
+printf '10.250.0.0/24
+' > "$SUBNET_FILE"
+assert_subnet "established PPPoE via-peer default preserves persisted 10.250.0.0/24" "10.250.0.0/24" 1
+
+# 9f. Direct ctrbr-nft0 device route lookup reuse
+setup_case "09f-direct-own-bridge-dev"
+export MOCK_IP_ROUTES="10.250.0.0/24 dev ctrbr-nft0 proto kernel scope link src 10.250.0.1"
+export MOCK_IP_ROUTE_GET="10.250.0.1 dev ctrbr-nft0 src 10.250.0.1"
+printf '10.250.0.0/24
+' > "$SUBNET_FILE"
+assert_subnet "existing ctrbr-nft0 connected subnet reuse" "10.250.0.0/24" 1
+
+# 9g. Explicit negative policy routes MUST still reject even when ip route get says Network unreachable
+for policy in unreachable blackhole prohibit throw; do
+    setup_case "09g-musl-err-policy-$policy"
+    export MOCK_IP_ROUTE_ERROR="RTNETLINK answers: Network unreachable"
+    export MOCK_IP_ROUTES="$policy 10.250.0.0/24 table 100"
+    assert_subnet "explicit $policy policy rejected despite Network unreachable stderr" "10.251.0.0/24" 1
+done
+
+# 9h. Tailscale table 52 route conflict rejected even when main table lookup returns Network unreachable
+setup_case "09h-tailscale-table52-musl-unreachable"
+export MOCK_IP_ROUTE_ERROR="RTNETLINK answers: Network unreachable"
+export MOCK_IP_ROUTES="10.250.0.0/24 dev tailscale0 table 52"
+assert_subnet "Tailscale table 52 subnet conflict skips 10.250.0.0/24" "10.251.0.0/24" 1
+
+# 9i. Nikki/TUN table route conflict rejected even when main table lookup returns Network unreachable
+setup_case "09i-nikki-table-musl-unreachable"
+export MOCK_IP_ROUTE_ERROR="RTNETLINK answers: Network unreachable"
+export MOCK_IP_ROUTES="10.250.0.0/24 dev nikki table 100"
+assert_subnet "Nikki TUN table subnet conflict skips 10.250.0.0/24" "10.251.0.0/24" 1
+
+# 9j. WireGuard direct & via route conflicts
+setup_case "09j-wireguard-route-get"
+export MOCK_IP_ROUTE_GET="10.250.0.1 dev wg0 src 10.99.0.2"
+assert_subnet "route lookup over wg0 rejected" "" 0
+
+setup_case "09k-wireguard-via-inventory"
+export MOCK_IP_ROUTE_ERROR="RTNETLINK answers: Network unreachable"
+export MOCK_IP_ROUTES="10.250.0.0/24 via 10.99.0.1 dev wg0"
+assert_subnet "routed subnet over wg0 skips 10.250.0.0/24" "10.251.0.0/24" 1
+
+setup_case "09l-wireguard-host-route"
+export MOCK_IP_ROUTE_ERROR="RTNETLINK answers: Network unreachable"
+export MOCK_IP_ROUTES="10.250.0.42 dev wg0 scope link"
+assert_subnet "WireGuard /32 host route inside candidate skips 10.250.0.0/24" "10.251.0.0/24" 1
+
+# 9m. Broader connected supernet covering candidate /24
+setup_case "09m-connected-supernet-lan"
+export MOCK_IP_ROUTE_ERROR="RTNETLINK answers: Network unreachable"
+export MOCK_IP_ROUTES="10.250.0.0/16 dev br-lan proto kernel scope link"
+assert_subnet "connected /16 supernet covering 10.250.0.0/24 skips to 10.251.0.0/24" "10.251.0.0/24" 1
+
+# 9n. Other CNI config conflict under musl Network unreachable
+setup_case "09n-cni-conflict-musl-unreachable"
+export MOCK_IP_ROUTE_ERROR="RTNETLINK answers: Network unreachable"
+cat > "$CASE_DIR/cni/other-network.conflist" <<'CNIEOF'
+{"cniVersion":"1.0.0","name":"other","plugins":[{"type":"bridge","ipam":{"type":"host-local","ranges":[[{"subnet":"10.250.0.0/24"}]]}}]}
+CNIEOF
+assert_subnet "other CNI config conflict under musl Network unreachable skips to 10.251.0.0/24" "10.251.0.0/24" 1
+
+# 9o. Whitespace-only route lookup output -> fail closed
+setup_case "09o-whitespace-only-result"
+export MOCK_IP_ROUTE_GET="   "
+assert_subnet "whitespace-only route lookup -> fail closed" "" 0
+
+# 9p. Explicit kernel EHOSTUNREACH / EACCES stderr -> fail closed (not treated as missing WAN)
+setup_case "09p-ehostunreach-error"
+export MOCK_IP_ROUTE_ERROR="RTNETLINK answers: No route to host"
+assert_subnet "EHOSTUNREACH stderr -> fail closed" "" 0
+
+setup_case "09q-eacces-error"
+export MOCK_IP_ROUTE_ERROR="RTNETLINK answers: Permission denied"
+assert_subnet "EACCES stderr -> fail closed" "" 0
+
+# ===========================================================================
 # Summary
 # ===========================================================================
 echo ""
