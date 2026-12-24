@@ -159,3 +159,48 @@ The normal firmware gate holds for 90 minutes; the dedicated smoke defaults to
 setup logs print the full FQDN and its ready-to-copy SSH/probe commands. Remote SSH
 does not inherit `GITHUB_WORKSPACE`, so use the absolute checkout path; the
 probe derives its repository root from its own script location.
+
+## Guarded sysupgrade SOP (`sysupgrade -f`)
+
+LuCI web upgrade defaults to `sysupgrade -c` (live `/etc` archival). On routers
+with bind-mounted LevelDB under `/etc/gecoosac/data.db` (`RE-CS-02`,
+`RE-CS-07`), a rotating log file can make `tar` abort with `Cannot stat` during
+backup. That failure happens **before** flashing begins (it does not brick the
+router), but it aborts the upgrade. For reliable upgrades across this fleet,
+use SSH with a quiesced, verified archive via `sysupgrade -f`:
+
+1. **Verify artifact & preflight**: Match `metadata.json` (`workflow_commit`,
+   `required_device`), package manifest boundaries, `SHA256SUMS`, live
+   `board_name`, `boot_id`, `/data` mount, and ensure `keep.d` / `sysupgrade -l`
+   contain no `/data/` entries.
+2. **Stage & test**: Upload `*-sysupgrade.bin` to
+   `/data/upgrade-staging-<sha>/sysupgrade.bin`, verify remote SHA256, and check
+   `MemAvailable` and `/tmp` free space before `sysupgrade -T` (OpenWrt copies
+   images outside `/tmp` into `/tmp/sysupgrade.img`). On low-RAM `RE-SS-01`
+   (~900 MiB RAM, 512 MiB `/tmp`), pause `multica`, `containerd-test`, and
+   `nikki` (only after confirming SSH is not routed through `nikki`) and keep
+   Dropbear + Tailscale + network active; hard-stop and restore services if
+   margin is still insufficient. Reuse the checksum-verified `/tmp/sysupgrade.img`.
+3. **Quiesce & build verified backup**: Stop `gecoosac` when running/mounted on
+   `/etc/gecoosac`. Build a clean file list from `sysupgrade -l`, replacing
+   `/etc/gecoosac/data.db/*` with a live enumeration of the quiesced directory.
+   Verify `tar -tzf`, every live DB member, LevelDB `CURRENT -> MANIFEST-*`
+   inside the archive, essential UCI configs, and zero `data/` entries. Copy
+   the archive to `/data/backup/sysupgrade-pre-<sha>.tar.gz` and verify SHA256.
+4. **Flash (separate checked step)**: Re-verify the coverage flag plus both
+   `/tmp/sysupgrade.img` and archive SHA256 digests, then run
+   `sysupgrade -f /tmp/verified-sysupgrade-backup.tar.gz /tmp/sysupgrade.img`.
+   SSH disconnection after `Commencing upgrade` is expected.
+5. **Reconnect & accept sequentially**: Wait for a new `boot_id`, verify core
+   packages, `/data` mount, `data-runtime.status`, `22-opencode.sh` (no global
+   `export XDG_*`), `S92ssh-defaults` symlink/seed where applicable, services,
+   routes/Tailscale/Wi-Fi, HTTPS, and kernel logs before removing
+   `/data/upgrade-staging-<sha>/` or moving to the next router.
+
+Hard rules:
+- Never bypass a backup failure with `sysupgrade -n`, never create placeholder
+  DB files, and never flash devices in parallel.
+- Do **not** inject full overlays, `/etc/gecoosac` databases, Dropbear host
+  keys, or SSH private keys into GitHub Actions Secrets or firmware images.
+  Keep only minimal recovery bootstrap inputs in encrypted CI artifacts; keep
+  runtime state and private keys on `/data` plus local/private `age` backups.
