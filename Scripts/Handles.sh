@@ -19,7 +19,75 @@ preload_nikki_geodata() {
 	cd "$PKG_PATH" && echo "nikki geodata has been preloaded into files/etc/nikki/run!"
 }
 
+ZASHBOARD_VERSION="v3.30.0"
+ZASHBOARD_URL="https://github.com/Zephyruso/zashboard/releases/download/${ZASHBOARD_VERSION}/dist-cdn-fonts.zip"
+ZASHBOARD_SHA256="eb701f407523740cd725d5e4e737af7965d4d812eb23fc34d065e0cd06b7366e"
+
+preload_nikki_zashboard() {
+	local ui_dir="$GITHUB_WORKSPACE/files/etc/nikki/run/ui"
+	local tmp_dir zip_file actual_sha
+	tmp_dir="$(mktemp -d)" || exit 1
+	zip_file="$tmp_dir/zashboard-${ZASHBOARD_VERSION}.zip"
+
+	if ! retry_cmd 5 15 curl -fL "$ZASHBOARD_URL" -o "$zip_file"; then
+		echo "ERROR: failed to download Zashboard ${ZASHBOARD_VERSION} from $ZASHBOARD_URL" >&2
+		rm -rf "$tmp_dir"
+		exit 1
+	fi
+
+	actual_sha="$(sha256sum "$zip_file" | awk '{print $1}')"
+	if [ "$actual_sha" != "$ZASHBOARD_SHA256" ]; then
+		echo "ERROR: Zashboard ${ZASHBOARD_VERSION} SHA256 mismatch: expected $ZASHBOARD_SHA256, got $actual_sha" >&2
+		rm -rf "$tmp_dir"
+		exit 1
+	fi
+
+	rm -rf "$ui_dir"
+	mkdir -p "$ui_dir"
+	if ! python3 - "$zip_file" "$ui_dir" <<'PYZIP'
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import zipfile
+
+zip_path = Path(sys.argv[1])
+dest_dir = Path(sys.argv[2]).resolve()
+
+with tempfile.TemporaryDirectory() as extract_tmp:
+    tmp_root = Path(extract_tmp).resolve()
+    with zipfile.ZipFile(zip_path) as zf:
+        for member in zf.infolist():
+            target = (tmp_root / member.filename).resolve()
+            if tmp_root != target and tmp_root not in target.parents:
+                raise ValueError(f"unsafe zip member path: {member.filename}")
+        zf.extractall(tmp_root)
+    source_root = tmp_root / "dist" if (tmp_root / "dist" / "index.html").is_file() else tmp_root
+    if not (source_root / "index.html").is_file():
+        raise ValueError("Zashboard archive missing index.html")
+    for item in source_root.iterdir():
+        dest = dest_dir / item.name
+        if item.is_dir():
+            shutil.copytree(item, dest)
+        else:
+            shutil.copy2(item, dest)
+PYZIP
+	then
+		echo "ERROR: failed to extract Zashboard ${ZASHBOARD_VERSION} into $ui_dir" >&2
+		rm -rf "$tmp_dir"
+		exit 1
+	fi
+
+	rm -rf "$tmp_dir"
+	[ -f "$ui_dir/index.html" ] || {
+		echo "ERROR: Zashboard index.html missing after extraction: $ui_dir/index.html" >&2
+		exit 1
+	}
+	cd "$PKG_PATH" && echo "nikki zashboard ${ZASHBOARD_VERSION} has been preloaded into files/etc/nikki/run/ui!"
+}
+
 preload_nikki_geodata
+preload_nikki_zashboard
 
 # 修复 procd 源码镜像 404：优先使用 GitHub 镜像仓库。
 PROCD_MAKEFILE="../package/system/procd/Makefile"
