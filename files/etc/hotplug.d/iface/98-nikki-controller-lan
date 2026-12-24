@@ -1,0 +1,45 @@
+#!/bin/sh
+# Only a boot that exceeded the controller LAN address wait requests a one-time rebind.
+[ "${ACTION:-}" = ifup ] && [ "${INTERFACE:-}" = lan ] || exit 0
+
+pending="${NIKKI_CONTROLLER_PENDING_FILE:-/var/run/nikki/controller-lan-pending}"
+[ -f "$pending" ] || exit 0
+
+run_profile="${NIKKI_RUN_PROFILE_PATH:-/etc/nikki/run/config.yaml}"
+pid_file="${NIKKI_PID_FILE_PATH:-/var/run/nikki/nikki.pid}"
+mihomo_bin="${NIKKI_MIHOMO_BIN:-/usr/bin/mihomo}"
+rebind_delay="${NIKKI_CONTROLLER_REBIND_DELAY:-10}"
+
+ctrl_addr="$(sed -n '1p' "$pending" 2>/dev/null || true)"
+if [ -z "$ctrl_addr" ] && [ -f "$run_profile" ]; then
+	ctrl_addr="$(yq -r '.external-controller // ""' "$run_profile" 2>/dev/null || true)"
+fi
+case "$ctrl_addr" in
+	*.*.*.*:*)
+		ctrl_host="${ctrl_addr%:*}"
+		ctrl_port="${ctrl_addr##*:}"
+		;;
+	*)
+		exit 0
+		;;
+esac
+case "$ctrl_port" in
+	''|*[!0-9]*) exit 0 ;;
+esac
+
+ip -4 -o addr show 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep -Fxq "$ctrl_host" || exit 0
+
+(
+	sleep "$rebind_delay"
+	[ -f "$pending" ] || exit 0
+	pid="$(cat "$pid_file" 2>/dev/null)" || exit 0
+	case "$pid" in ''|0|1|*[!0-9]*) exit 0 ;; esac
+	[ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$(readlink -f "$mihomo_bin" 2>/dev/null)" ] || exit 0
+	[ "$(yq -r '.external-controller // ""' "$run_profile" 2>/dev/null)" = "$ctrl_addr" ] || exit 0
+	listeners="$(netstat -lnt 2>/dev/null || ss -lnt 2>/dev/null)" || exit 0
+	rm -f "$pending" || exit 0
+	printf '%s\n' "$listeners" | grep -Eq ":${ctrl_port}([[:space:]]|\$)" && exit 0
+	[ "$(cat "$pid_file" 2>/dev/null)" = "$pid" ] || exit 0
+	logger -t nikki "LAN ready after startup timeout; retrying local controller binding ($ctrl_addr)" 2>/dev/null || true
+	kill -HUP "$pid"
+) </dev/null >/dev/null 2>&1 &

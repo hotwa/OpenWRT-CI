@@ -1,0 +1,54 @@
+#!/bin/sh
+# Seed the 11 office Wuhan ECS EdgeOne DNS policies on fresh flash for office
+# RE-CS-02 (cs02-11) only. Never overwrite existing user customizations and
+# never touch Makers subscription domains (sub.lucky.jmsu.top, sub-esa.lucky.jmsu.top).
+set -eu
+
+[ -f /etc/config/nikki ] || exit 0
+command -v uci >/dev/null 2>&1 || exit 0
+
+EO_DOH='https://223.5.5.5/dns-query#ecs=202.103.24.0/24&ecs-override=true'
+changed=0
+
+existing_matchers="$(
+	uci -q show nikki 2>/dev/null |
+	sed -n "s/^nikki\\.[^.]*\\.matcher='\\(.*\\)'$/\\1/p"
+)"
+
+seed_eo_policy() {
+	sec="$1"
+	domain="$2"
+	if uci -q get "nikki.${sec}" >/dev/null 2>&1; then
+		return 0
+	fi
+	if printf '%s\n' "$existing_matchers" | grep -Fxq "$domain"; then
+		return 0
+	fi
+	uci set "nikki.${sec}=nameserver_policy"
+	uci set "nikki.${sec}.enabled=1"
+	uci set "nikki.${sec}.matcher=${domain}"
+	uci add_list "nikki.${sec}.nameserver=${EO_DOH}"
+	changed=1
+}
+
+seed_eo_policy obsidian_eo_dns     obsidian.lucky.jmsu.top
+seed_eo_policy gitea_eo_dns        gitea.jmsu.top
+seed_eo_policy multica_eo_dns      multica.lucky.jmsu.top
+seed_eo_policy hindsight_eo_dns    hindsight.lucky.jmsu.top
+seed_eo_policy hindsight_ui_eo_dns hindsight-ui.lucky.jmsu.top
+seed_eo_policy gitea_lucky_eo_dns  gitea.lucky.jmsu.top
+seed_eo_policy openlist_eo_dns     openlist.lucky.jmsu.top
+seed_eo_policy opencode_eo_dns     opencode.lucky.jmsu.top
+seed_eo_policy pdf2zh_eo_dns       pdf2zh.lucky.jmsu.top
+seed_eo_policy b8debian_eo_dns     8bdebian.lucky.jmsu.top
+seed_eo_policy vm101_eo_dns        vm101.lucky.jmsu.top
+
+if [ "$changed" -eq 1 ]; then
+	if [ -z "$(uci -q get nikki.mixin.dns_nameserver_policy 2>/dev/null || true)" ] ||
+	   [ "$(uci -q get nikki.mixin.dns_nameserver_policy 2>/dev/null || true)" = "0" ]; then
+		uci set nikki.mixin.dns_nameserver_policy='1'
+	fi
+	uci commit nikki
+fi
+
+exit 0

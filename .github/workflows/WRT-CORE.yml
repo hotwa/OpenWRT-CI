@@ -479,6 +479,7 @@ jobs:
           python3 -m unittest tests.test_nikki_dns_overlay_patch
           python3 -m unittest tests.test_nikki_cron_self_restart_patch
           python3 -m unittest tests.test_nikki_router_selector_guard
+          python3 -m unittest tests.test_nikki_startup_and_nft_patch
 
       - name: Compute Build Cache Identity
         run: |
@@ -520,6 +521,18 @@ jobs:
           add_file package/libffi-compat        "$GITHUB_WORKSPACE/Scripts/compat/libffi/Makefile"
           add_file script/patch-nikki-subscription-status "$GITHUB_WORKSPACE/Scripts/patch_nikki_subscription_status.sh"
           add_file script/patch-nikki-router-selector-guard "$GITHUB_WORKSPACE/Scripts/patch_nikki_router_selector_guard.py"
+          add_file script/patch-nikki-dns-overlay "$GITHUB_WORKSPACE/Scripts/patch_nikki_dns_overlay.py"
+          add_file script/patch-nikki-cron-self-restart "$GITHUB_WORKSPACE/Scripts/patch_nikki_cron_self_restart.py"
+          add_file script/patch-nikki-startup-and-nft "$GITHUB_WORKSPACE/Scripts/patch_nikki_startup_and_nft.py"
+          if [ "${WRT_FEATURE_OVERLAY:-true}" = "true" ] &&
+             [ "${WRT_CONFIG:-}" = "IPQ60XX-RE-CS-02" ] &&
+             [ "${WRT_REQUIRED_DEVICE:-}" = "jdcloud_re-cs-02" ] &&
+             [ "${WRT_HEADSCALE_HOSTNAME:-}" = "cs02-11" ]; then
+            add_value cs02/office-eo-dns enabled
+            add_file cs02/office-eo-dns-seed "$GITHUB_WORKSPACE/Scripts/office-re-cs-02/98-office-eo-dns"
+          else
+            add_value cs02/office-eo-dns disabled
+          fi
           add_file script/patch-gecoosac-rpcd       "$GITHUB_WORKSPACE/Scripts/patch_gecoosac_rpcd.py"
           add_file script/validate-image-rpcd-ucode "$GITHUB_WORKSPACE/Scripts/validate_image_rpcd_ucode.sh"
           add_file script/Handles.sh            "$GITHUB_WORKSPACE/Scripts/Handles.sh"
@@ -857,8 +870,14 @@ jobs:
               echo "ERROR: Nikki subscription update must return failure when download validation fails" >&2
               exit 1
             }
+            nikki_firewall_include="$(dirname "$nikki_package_init")/scripts/firewall_include.sh"
+            test -f "$nikki_firewall_include" || {
+              echo "ERROR: Nikki firewall_include.sh is missing alongside $nikki_package_init" >&2
+              exit 1
+            }
             python3 ./Scripts/patch_nikki_dns_overlay.py "$nikki_package_init"
             python3 ./Scripts/patch_nikki_cron_self_restart.py "$nikki_package_init"
+            python3 ./Scripts/patch_nikki_startup_and_nft.py "$nikki_package_init" "$nikki_firewall_include"
           else
             echo "Nikki package init is absent for this target; skipping its startup-order assertion"
           fi
@@ -906,7 +925,18 @@ jobs:
           cp -f ./files/etc/uci-defaults/99-enable-nikki-subscription-bootstrap ./wrt/files/etc/uci-defaults/99-enable-nikki-subscription-bootstrap
           cp -f ./files/etc/init.d/nikki-subscription-bootstrap ./wrt/files/etc/init.d/nikki-subscription-bootstrap
           cp -f ./files/etc/init.d/nikki-subscription-sync ./wrt/files/etc/init.d/nikki-subscription-sync
+          cp -f ./files/etc/hotplug.d/iface/98-nikki-controller-lan ./wrt/files/etc/hotplug.d/iface/98-nikki-controller-lan
+          chmod 0755 ./wrt/files/etc/hotplug.d/iface/98-nikki-controller-lan
           cp -f ./files/etc/hotplug.d/iface/99-nikki-subscription ./wrt/files/etc/hotplug.d/iface/99-nikki-subscription
+          if [ "${WRT_FEATURE_OVERLAY:-true}" = "true" ] &&
+             [ "${WRT_CONFIG:-}" = "IPQ60XX-RE-CS-02" ] &&
+             [ "${WRT_REQUIRED_DEVICE:-}" = "jdcloud_re-cs-02" ] &&
+             [ "${WRT_HEADSCALE_HOSTNAME:-}" = "cs02-11" ]; then
+            cp -f ./Scripts/office-re-cs-02/98-office-eo-dns ./wrt/files/etc/uci-defaults/98-office-eo-dns
+            chmod 0755 ./wrt/files/etc/uci-defaults/98-office-eo-dns
+          else
+            rm -f ./wrt/files/etc/uci-defaults/98-office-eo-dns
+          fi
           cp -f ./files/usr/sbin/nikki-subscription-sync ./wrt/files/usr/sbin/nikki-subscription-sync
           if [ "${WRT_FEATURE_OVERLAY:-true}" = "true" ]; then
             mkdir -p ./wrt/files/etc/gecoosac-auto ./wrt/files/usr/libexec ./wrt/files/lib/upgrade/keep.d
