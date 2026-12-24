@@ -1,0 +1,60 @@
+#!/bin/sh /etc/rc.common
+
+# ssh-defaults — seed persistent SSH client config on /data and maintain
+# /root/.ssh/config as a symlink to /data/ssh/config.
+# Runs at START=92 (after S90data-runtime mounts /data); never overwrites an
+# existing /data/ssh/config and never touches /etc/ssh/ssh_config or private keys.
+
+START=92
+
+DATA_ROOT="${SSH_DEFAULTS_DATA_ROOT:-/data}"
+SSH_ROOT_DIR="${SSH_DEFAULTS_ROOT_DIR:-/root/.ssh}"
+PROC_MOUNTS="${SSH_DEFAULTS_PROC_MOUNTS:-/proc/mounts}"
+DATA_SSH_DIR="$DATA_ROOT/ssh"
+DATA_SSH_CONFIG="$DATA_SSH_DIR/config"
+ROOT_SSH_CONFIG="$SSH_ROOT_DIR/config"
+
+data_mounted() {
+	[ -r "$PROC_MOUNTS" ] || return 1
+	awk -v target="$DATA_ROOT" '$2 == target && ($3 == "ext4" || $3 == "f2fs") { found = 1 } END { exit !found }' "$PROC_MOUNTS" 2>/dev/null
+}
+
+write_default_config() {
+	tmp="${DATA_SSH_CONFIG}.tmp.$$"
+	{
+		printf 'Host 192.168.11.*\n'
+		printf '  User gongyao\n'
+		printf '  IdentityFile /data/ssh/gongyao_ed25519\n'
+		printf '  IdentitiesOnly yes\n'
+		i=64
+		while [ "$i" -le 127 ]; do
+			printf '\nHost 100.%d.*.*\n' "$i"
+			printf '  User gongyao\n'
+			printf '  IdentityFile /data/ssh/gongyao_ed25519\n'
+			printf '  IdentitiesOnly yes\n'
+			i=$((i + 1))
+		done
+	} > "$tmp" || { rm -f "$tmp"; return 1; }
+	chmod 0600 "$tmp" || { rm -f "$tmp"; return 1; }
+	mv -f "$tmp" "$DATA_SSH_CONFIG" || { rm -f "$tmp"; return 1; }
+}
+
+start() {
+	mkdir -p "$SSH_ROOT_DIR"
+	chmod 0700 "$SSH_ROOT_DIR" 2>/dev/null || true
+
+	if data_mounted; then
+		mkdir -p "$DATA_SSH_DIR"
+		chmod 0700 "$DATA_SSH_DIR" 2>/dev/null || true
+		if [ ! -e "$DATA_SSH_CONFIG" ] && [ ! -L "$DATA_SSH_CONFIG" ]; then
+			if ! write_default_config; then
+				command -v logger >/dev/null 2>&1 && logger -t ssh-defaults "failed to seed $DATA_SSH_CONFIG" || true
+				return 1
+			fi
+		fi
+	else
+		command -v logger >/dev/null 2>&1 && logger -t ssh-defaults "$DATA_ROOT not mounted (ext4/f2fs); skipping seed" || true
+	fi
+
+	ln -sfn "$DATA_SSH_CONFIG" "$ROOT_SSH_CONFIG"
+}
