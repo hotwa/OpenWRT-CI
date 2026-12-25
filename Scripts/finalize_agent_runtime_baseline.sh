@@ -5,8 +5,14 @@
 set -euo pipefail
 
 ROOT_DIR="${GITHUB_WORKSPACE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-TARGET_FILES="${1:-$ROOT_DIR/wrt/files}"
-[ -d "$TARGET_FILES" ] || TARGET_FILES="$ROOT_DIR/files"
+die() { printf 'ERROR: [agent-runtime baseline] %s\n' "$*" >&2; exit 1; }
+if [ "$#" -gt 0 ]; then
+  TARGET_FILES="$1"
+  [ -d "$TARGET_FILES" ] || die "missing target files directory: $TARGET_FILES"
+else
+  TARGET_FILES="$ROOT_DIR/wrt/files"
+  [ -d "$TARGET_FILES" ] || TARGET_FILES="$ROOT_DIR/files"
+fi
 BASELINE="$TARGET_FILES/opt/agent-runtime"
 NODE="$TARGET_FILES/opt/node/bin/node"
 NODE_VERSION_FILE="$TARGET_FILES/etc/agent-runtime/node-version"
@@ -18,7 +24,6 @@ MULTICA="$TARGET_FILES/usr/local/bin/multica"
 MANIFEST="$BASELINE/manifest.json"
 RUNTIME_RELEASE="${AGENT_RUNTIME_RELEASE:-$(sed -n '1p' "$ROOT_DIR/Scripts/node-agent-runtime/runtime-release")}"
 
-die() { printf 'ERROR: [agent-runtime baseline] %s\n' "$*" >&2; exit 1; }
 [[ "$RUNTIME_RELEASE" =~ ^[1-9][0-9]*$ ]] || die "runtime release must be a positive integer"
 [ -x "$NODE" ] || die "missing staged Node runtime"
 [ -s "$NODE_VERSION_FILE" ] || die "missing selected Node version contract"

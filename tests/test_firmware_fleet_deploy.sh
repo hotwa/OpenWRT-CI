@@ -14,6 +14,40 @@ SPACE_INIT="$ROOT_DIR/files/etc/init.d/upgrade-tmp-capacity"
 [ -x "$SPACE_GUARD" ] || { echo "firmware upgrade-space guard is missing or not executable" >&2; exit 1; }
 [ -x "$SPACE_INIT" ] || { echo "firmware upgrade tmpfs init service is missing or not executable" >&2; exit 1; }
 bash -n "$SCRIPT"
+# --help/-h must be read-only usage on stdout with exit code 0; unknown
+# subcommands must keep usage on stderr with exit code 2.
+HELP_WORK="$(mktemp -d)"
+for help_flag in --help -h; do
+	if ! (cd "$HELP_WORK" && bash "$SCRIPT" "$help_flag") >"$HELP_WORK/help.out" 2>"$HELP_WORK/help.err"; then
+		echo "$help_flag did not exit 0" >&2
+		exit 1
+	fi
+	[ ! -s "$HELP_WORK/help.err" ] || { echo "$help_flag wrote to stderr" >&2; exit 1; }
+	grep -Fq 'Usage:' "$HELP_WORK/help.out" || { echo "$help_flag did not print usage" >&2; exit 1; }
+	for subcmd in validate-inventory validate-run preflight fetch-verify upgrade; do
+		grep -Fq "FirmwareFleetDeploy.sh $subcmd" "$HELP_WORK/help.out" || {
+			echo "$help_flag usage is missing $subcmd" >&2
+			exit 1
+		}
+	done
+	for entry in "$HELP_WORK"/*; do
+		[ -e "$entry" ] || continue
+		case "$(basename "$entry")" in
+			help.out|help.err) ;;
+			*) echo "$help_flag had filesystem side effects: $entry" >&2; exit 1 ;;
+		esac
+	done
+	rm -f "$HELP_WORK/help.out" "$HELP_WORK/help.err"
+done
+
+set +e
+bash "$SCRIPT" unknown-subcommand >"$HELP_WORK/help.out" 2>"$HELP_WORK/help.err"
+UNKNOWN_RC=$?
+set -e
+[ "$UNKNOWN_RC" -eq 2 ] || { echo "unknown subcommand exited $UNKNOWN_RC, expected 2" >&2; exit 1; }
+[ ! -s "$HELP_WORK/help.out" ] || { echo "unknown subcommand wrote usage to stdout" >&2; exit 1; }
+grep -Fq 'Usage:' "$HELP_WORK/help.err" || { echo "unknown subcommand did not print usage to stderr" >&2; exit 1; }
+rm -rf "$HELP_WORK"
 sh -n "$SPACE_GUARD"
 sh -n "$SPACE_INIT"
 grep -Fq 'jdcloud,re-ss-01)' "$SPACE_GUARD"

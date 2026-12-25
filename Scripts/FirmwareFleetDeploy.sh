@@ -11,16 +11,26 @@ die() {
 	exit 1
 }
 
-usage() {
-	cat >&2 <<'EOF'
+usage_text() {
+	cat <<'EOF'
 Usage:
+  FirmwareFleetDeploy.sh --help|-h
   FirmwareFleetDeploy.sh validate-inventory --inventory PATH
   FirmwareFleetDeploy.sh validate-run --run-id ID --target ID
   FirmwareFleetDeploy.sh preflight --inventory PATH --target ID|ID1,ID2|all --ssh-config PATH
   FirmwareFleetDeploy.sh fetch-verify --inventory PATH --target ID|ID1,ID2|all --run-id ID|auto --output DIR
   FirmwareFleetDeploy.sh upgrade --inventory PATH --target ID|ID1,ID2|all --images-dir DIR --ssh-config PATH
 EOF
+}
+
+usage() {
+	usage_text >&2
 	exit 2
+}
+
+print_help() {
+	usage_text
+	exit 0
 }
 
 need_command() {
@@ -832,6 +842,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 	command="${1:-}"
 	shift || true
 	case "$command" in
+		--help|-h)
+			print_help
+			;;
 		validate-inventory)
 			[ "${1:-}" = --inventory ] && [ -n "${2:-}" ] || usage
 			validate_inventory "$2"

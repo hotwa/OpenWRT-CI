@@ -77,4 +77,15 @@ if bash "$SIGN" --public-key "$MANIFEST" --manifest "$MANIFEST" --index "$MANIFE
 fi
 grep -Fq 'AGENT_RUNTIME_USIGN_SECRET_KEY is required' "$WORK/no-key.log" || fail "missing-key error is not explicit"
 
+
+# An explicit --target path that does not exist must fail instead of silently
+# falling back to the repository's own firmware files tree (e.g. in CI smoke
+# containers where only Scripts/ and files/ are staged).
+if GITHUB_WORKSPACE="$ROOT_DIR" AGENT_RUNTIME_RELEASE=497 \
+    bash "$FINALIZE" "$WORK/missing-files" >"$WORK/missing-target.log" 2>&1; then
+  fail "finalizer accepted a missing explicit target directory"
+fi
+grep -Fq 'missing target files directory' "$WORK/missing-target.log" ||
+  fail "missing-target error is not explicit"
+
 echo "agent runtime release pipeline tests passed"
