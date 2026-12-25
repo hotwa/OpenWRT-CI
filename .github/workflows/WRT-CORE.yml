@@ -927,6 +927,8 @@ jobs:
           cp -f ./files/etc/init.d/nikki-subscription-sync ./wrt/files/etc/init.d/nikki-subscription-sync
           cp -f ./files/etc/hotplug.d/iface/98-nikki-controller-lan ./wrt/files/etc/hotplug.d/iface/98-nikki-controller-lan
           chmod 0755 ./wrt/files/etc/hotplug.d/iface/98-nikki-controller-lan
+          cp -f ./files/etc/hotplug.d/iface/99-nikki-hijack-refresh ./wrt/files/etc/hotplug.d/iface/99-nikki-hijack-refresh
+          chmod 0755 ./wrt/files/etc/hotplug.d/iface/99-nikki-hijack-refresh
           cp -f ./files/etc/hotplug.d/iface/99-nikki-subscription ./wrt/files/etc/hotplug.d/iface/99-nikki-subscription
           if [ "${WRT_FEATURE_OVERLAY:-true}" = "true" ] &&
              [ "${WRT_CONFIG:-}" = "IPQ60XX-RE-CS-02" ] &&
