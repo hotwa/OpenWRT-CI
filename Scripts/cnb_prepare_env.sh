@@ -69,6 +69,23 @@ apt_update_once() {
   APT_UPDATED=1
 }
 
+ensure_container_tzdata() {
+  # Some container hosts bind-mount /etc/localtime read-only or busy, which
+  # makes tzdata.postinst fail on `mv /etc/localtime.dpkg-new /etc/localtime`.
+  if dpkg -s tzdata >/dev/null 2>&1 && ! dpkg -s tzdata 2>/dev/null | grep -q 'half-configured\|unpacked'; then
+    return 0
+  fi
+  if awk '$2 == "/etc/localtime" { found=1 } END { exit !found }' /proc/mounts; then
+    apt_update_once
+    $SUDO env DEBIAN_FRONTEND=noninteractive TZ=UTC apt-get install -y -qq --no-install-recommends tzdata >/dev/null 2>&1 || true
+    if [ -f /var/lib/dpkg/info/tzdata.postinst ]; then
+      printf '#!/bin/sh\nrm -f /etc/localtime.dpkg-new 2>/dev/null || true\nexit 0\n' | $SUDO tee /var/lib/dpkg/info/tzdata.postinst >/dev/null
+      $SUDO chmod 0755 /var/lib/dpkg/info/tzdata.postinst
+      $SUDO dpkg --configure tzdata
+    fi
+  fi
+}
+
 install_apt_packages() {
   local -a pkgs=("$@") missing=() pkg
   for pkg in "${pkgs[@]}"; do
@@ -80,6 +97,7 @@ install_apt_packages() {
     return 0
   fi
   apt_update_once
+  ensure_container_tzdata
   $SUDO env DEBIAN_FRONTEND=noninteractive TZ=UTC apt-get install -y -qq --no-install-recommends "${missing[@]}"
 }
 
@@ -126,7 +144,7 @@ case "$MODE" in
     ;;
   cd)
     install_apt_packages \
-      bash ca-certificates coreutils curl gawk git gzip jq \
+      bash ca-certificates coreutils curl gawk git gzip iproute2 jq \
       netcat-openbsd openssh-client python3 rsync tar unzip
     install_gh_cli
     ;;
