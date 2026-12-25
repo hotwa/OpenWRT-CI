@@ -1,0 +1,58 @@
+#!/bin/sh
+# Refresh Nikki's nftables hijack table when a configured LAN inbound
+# interface becomes ready after Nikki has already rendered its table at boot.
+# Firmware upgrades can change boot timing so ubus has no l3_device yet when
+# /etc/init.d/nikki runs utpl, leaving set lan_inbound_device empty, which
+# makes lan_dns_hijack / lan_redirect / lan_tun match no LAN traffic.
+
+[ "${ACTION:-}" = ifup ] || exit 0
+iface="${INTERFACE:-}"
+[ -n "$iface" ] || exit 0
+
+# Only handle logical interfaces configured in Nikki's proxy LAN list.
+configured="$(uci -q get nikki.proxy.lan_inbound_interface 2>/dev/null || true)"
+case " $configured " in
+	*" $iface "*) ;;
+	*) exit 0 ;;
+esac
+
+pid_file="${NIKKI_PID_FILE_PATH:-/var/run/nikki/nikki.pid}"
+utpl_bin="${NIKKI_UTPL_BIN:-/usr/bin/utpl}"
+hijack_ut="${NIKKI_HIJACK_UT:-/etc/nikki/ucode/hijack.ut}"
+dev_wait="${NIKKI_LAN_DEVICE_WAIT_SECONDS:-10}"
+
+# Require a running Nikki core and an existing Nikki nft table.
+pid="$(cat "$pid_file" 2>/dev/null || true)"
+case "$pid" in
+	''|*[!0-9]*) exit 0 ;;
+esac
+[ -d "/proc/$pid" ] || exit 0
+nft list table inet nikki >/dev/null 2>&1 || exit 0
+
+# Wait briefly for netifd to populate the interface device.
+status=""
+device=""
+i=0
+while [ "$i" -lt "$dev_wait" ]; do
+	status="$(ubus call "network.interface.$iface" status 2>/dev/null || true)"
+	device="$(printf '%s' "$status" | jsonfilter -e '@.l3_device' 2>/dev/null || true)"
+	[ -n "$device" ] || device="$(printf '%s' "$status" | jsonfilter -e '@.device' 2>/dev/null || true)"
+	[ -n "$device" ] && break
+	sleep 1
+	i=$((i + 1))
+done
+[ -n "$device" ] || exit 0
+
+# Already included (normal boot path or previous refresh): nothing to do.
+if nft list set inet nikki lan_inbound_device 2>/dev/null | grep -Fq "\"$device\""; then
+	exit 0
+fi
+
+[ -x "$utpl_bin" ] || exit 0
+rules="$("$utpl_bin" -S "$hijack_ut" 2>/dev/null)" || exit 0
+printf '%s\n' "$rules" | grep -q '^table inet nikki {' || exit 0
+printf '%s\n' "$rules" | grep -Fq "\"$device\"" || exit 0
+
+if printf 'destroy table inet nikki\n%s\n' "$rules" | nft -f -; then
+	logger -t nikki "refreshed hijack table after $iface became ready ($device)" 2>/dev/null || true
+fi
