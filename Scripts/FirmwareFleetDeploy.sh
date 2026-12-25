@@ -213,7 +213,7 @@ pref="$(tailscale debug prefs | jsonfilter -e "@.Hostname")"
 dns="$(tailscale status --json | jsonfilter -e "@.Self.DNSName")"
 dns="${dns%.}"
 printf "%s\t%s\t%s\t%s\t%s\n" "$board" "$lan_ip" "$lan_mask" "$pref" "$dns"'
-	output="$(remote_exec "$ssh_config" "$fqdn" "$remote_command")" || die "cannot complete read-only preflight for $id ($fqdn)"
+	output="$(remote_exec "$ssh_config" "$fqdn" "$remote_command" </dev/null)" || die "cannot complete read-only preflight for $id ($fqdn)"
 	IFS=$'\t' read -r remote_board remote_ip remote_mask remote_pref remote_dns <<<"$output"
 	case "$remote_mask" in
 		24|255.255.255.0) remote_prefix=24 ;;
@@ -231,10 +231,13 @@ printf "%s\t%s\t%s\t%s\t%s\n" "$board" "$lan_ip" "$lan_mask" "$pref" "$dns"'
 
 preflight() {
 	local inventory="$1" target="$2" ssh_config="$3" record
+	local -a _records=()
 	[ -f "$ssh_config" ] || die "SSH config is missing"
-	while IFS= read -r record; do
-		preflight_record "$record" "$ssh_config"
-	done < <(records_for_target "$inventory" "$target")
+	mapfile -t _records < <(records_for_target "$inventory" "$target")
+	for record in "${_records[@]}"; do
+		[ -n "$record" ] || continue
+		preflight_record "$record" "$ssh_config" </dev/null
+	done
 }
 
 safe_artifact_members() {
@@ -330,7 +333,10 @@ fetch_verify() {
 	mkdir -p "$output_dir"
 	age_cache_dir="$output_dir/.age-tool"
 	: > "$output_dir/images.tsv"
-	while IFS= read -r record; do
+	local -a _records=()
+	mapfile -t _records < <(records_for_target "$inventory" "$target")
+	for record in "${_records[@]}"; do
+		[ -n "$record" ] || continue
 		id="$(jq -r '.id' <<<"$record")"
 		config="$(jq -r '.artifact_config' <<<"$record")"
 		device="$(jq -r '.artifact_device' <<<"$record")"
@@ -358,7 +364,7 @@ fetch_verify() {
 		image="$(verify_extracted_artifact "$clear_dir" "$config" "$device" "$source_commit")"
 		printf '%s\t%s\t%s\n' "$id" "$image" "$source_commit" >> "$output_dir/images.tsv"
 		echo "artifact verified: $id (run=$resolved_run_id commit=${source_commit:0:12})"
-	done < <(records_for_target "$inventory" "$target")
+	done
 }
 
 quiesce_remote_for_upgrade() {
@@ -676,14 +682,17 @@ upgrade_record() {
 
 upgrade() {
 	local inventory="$1" target="$2" images_dir="$3" ssh_config="$4" record id image expected_commit
+	local -a _records=()
 	[ -f "$images_dir/images.tsv" ] || die "verified image manifest is missing"
-	while IFS= read -r record; do
+	mapfile -t _records < <(records_for_target "$inventory" "$target")
+	for record in "${_records[@]}"; do
+		[ -n "$record" ] || continue
 		id="$(jq -r '.id' <<<"$record")"
 		image="$(awk -F '\t' -v id="$id" '$1 == id { print $2 }' "$images_dir/images.tsv")"
 		expected_commit="$(awk -F '\t' -v id="$id" '$1 == id { print $3 }' "$images_dir/images.tsv")"
 		[ -n "$image" ] || die "verified image is missing from manifest for $id"
 		upgrade_record "$record" "$ssh_config" "$image" "$expected_commit"
-	done < <(records_for_target "$inventory" "$target")
+	done
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

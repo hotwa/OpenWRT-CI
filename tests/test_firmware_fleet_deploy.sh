@@ -428,4 +428,25 @@ if grep -Fq 'cs02-11' "$LOG_FILE"; then
 	exit 1
 fi
 
+# Verify preflight `all` executes on all 3 devices in canary-first order even when remote_exec reads stdin.
+PF_ALL_LOG="$WORK_DIR/pf-all.log"
+: > "$PF_ALL_LOG"
+touch "$WORK_DIR/ssh-cfg-dummy"
+remote_exec() {
+	cat >/dev/null
+	local host="$2"
+	printf '%s\n' "$host" >> "$PF_ALL_LOG"
+	case "$host" in
+		cs07-10.hs.jmsu.top) printf 'jdcloud,re-cs-07\t192.168.10.1\t24\tcs07-10\tcs07-10.hs.jmsu.top\n' ;;
+		ss01-12.hs.jmsu.top) printf 'jdcloud,re-ss-01\t192.168.12.1\t24\tss01-12\tss01-12.hs.jmsu.top\n' ;;
+		cs02-11.hs.jmsu.top) printf 'jdcloud,re-cs-02\t192.168.11.1\t24\tcs02-11\tcs02-11.hs.jmsu.top\n' ;;
+	esac
+}
+preflight "$INVENTORY" all "$WORK_DIR/ssh-cfg-dummy" >/dev/null
+PF_ORDER="$(paste -sd ',' "$PF_ALL_LOG")"
+[ "$PF_ORDER" = "cs07-10.hs.jmsu.top,ss01-12.hs.jmsu.top,cs02-11.hs.jmsu.top" ] || {
+	echo "preflight all did not visit every device in order: $PF_ORDER" >&2
+	exit 1
+}
+
 echo "firmware fleet deploy test passed"
