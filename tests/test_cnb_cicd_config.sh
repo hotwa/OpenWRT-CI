@@ -150,6 +150,10 @@ if (CS07_BUILD_RUN_ID=12345 MESH_BUILD_RUN_ID=67890 CPE5G_BUILD_RUN_ID="" need_b
 fi
 (CS07_BUILD_RUN_ID=12345 MESH_BUILD_RUN_ID=67890 CPE5G_BUILD_RUN_ID=54321 need_build_run_ids all) >/dev/null
 (CPE5G_BUILD_RUN_ID=54321 need_build_run_ids cpe-5g-s13) >/dev/null
+grep -Fq 'if [ -n "${CS07_BUILD_RUN_ID:-}" ] || [ -n "${MESH_BUILD_RUN_ID:-}" ] || [ -n "${CPE5G_BUILD_RUN_ID:-}" ]; then' "$ROOT_DIR/Scripts/cnb_cd_runner.sh" || {
+  echo "cnb_cd_runner preflight must trigger artifact verification when CPE5G_BUILD_RUN_ID is set" >&2
+  exit 1
+}
 
 # Ensure no real-looking secret prefixes appear in newly added CNB configs/docs.
 for check_file in \

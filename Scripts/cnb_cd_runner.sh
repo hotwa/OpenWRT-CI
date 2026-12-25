@@ -147,7 +147,7 @@ main() {
     --ssh-config "$secret_dir/ssh_config"
 
   if [ "$mode" = preflight ]; then
-    if [ -n "${CS07_BUILD_RUN_ID:-}" ] || [ -n "${MESH_BUILD_RUN_ID:-}" ]; then
+    if [ -n "${CS07_BUILD_RUN_ID:-}" ] || [ -n "${MESH_BUILD_RUN_ID:-}" ] || [ -n "${CPE5G_BUILD_RUN_ID:-}" ]; then
       echo "=== Phase 2: Optional artifact fetch/decrypt/verify (read-only) ==="
       [ -n "$GH_TOKEN" ] || die "GITHUB_READ_PAT is required when build Run IDs are supplied to preflight"
       need_build_run_ids "$target"
