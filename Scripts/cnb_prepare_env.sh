@@ -163,6 +163,30 @@ install_gh_cli() {
   gh --version | head -n 1
 }
 
+install_yq_v4() {
+  if command -v yq >/dev/null 2>&1 && yq --version 2>/dev/null | grep -Eq 'version v4\.'; then
+    yq --version | head -n 1
+    return 0
+  fi
+  local arch yq_ver tmp_dir url
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *)
+      echo "ERROR: unsupported architecture for yq v4: $arch" >&2
+      exit 1
+      ;;
+  esac
+  yq_ver="${YQ_VERSION:-4.44.3}"
+  tmp_dir="$(mktemp -d)"
+  trap 'rm -rf "$tmp_dir"' RETURN
+  url="https://github.com/mikefarah/yq/releases/download/v${yq_ver}/yq_linux_${arch}"
+  curl -fsSL --retry 3 --connect-timeout 20 --max-time 180 "$url" -o "$tmp_dir/yq"
+  $SUDO install -m 0755 "$tmp_dir/yq" /usr/local/bin/yq
+  yq --version | head -n 1
+}
+
 case "$MODE" in
   smoke)
     install_apt_packages \
@@ -171,6 +195,7 @@ case "$MODE" in
       procps python3 python3-yaml rsync shellcheck tar unzip util-linux wget \
       xxd xz-utils zip zstd
     install_node24
+    install_yq_v4
     ;;
   sync)
     install_apt_packages ca-certificates coreutils curl gawk git jq tar
