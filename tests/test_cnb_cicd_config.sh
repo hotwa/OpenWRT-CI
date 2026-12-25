@@ -83,7 +83,7 @@ for needle in (
     assert needle in prompt, f"NPC prompt missing guardrail: {needle}"
 
 # 5. Web trigger deploy requires FLASH-APPROVED confirmation and defaults to cs07-10 canary.
-deploy_btn = [b for b in trigger["buttons"] if b["event"] == "web_trigger_deploy"][0]
+deploy_btn = [b for b in trigger["branch"][0]["buttons"] if b["event"] == "web_trigger_deploy"][0]
 assert deploy_btn["inputs"]["TARGET"]["default"] == "cs07-10"
 assert "FLASH-APPROVED" in deploy_btn["inputs"]["CONFIRM_FLASH"]["description"]
 

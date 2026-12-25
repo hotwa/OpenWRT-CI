@@ -1,83 +1,83 @@
 # CNB web trigger buttons on main branch for read-only preflight and guarded serial CD.
 branch:
   - reg: "^main$"
-buttons:
-  - name: 车队只读预检 PREFLIGHT
-    description: 临时接入武汉 Headscale Tailnet，执行只读 SSH 身份、/data 挂载预检；如填写 Build Run ID 则同步验证 age 解密与 SHA256SUMS（零刷机风险）。
-    event: web_trigger_preflight
-    groupName: OpenWrt Fleet CD
-    permissions:
-      roles:
-        - owner
-        - master
-    inputs:
-      TARGET:
-        name: 预检目标
-        description: 选择单台设备或全车队（严格按 cs07-10 -> ss01-12 -> cs02-11 顺序）
-        type: select
-        required: true
-        default: all
-        options:
-          - name: 全车队 (cs07-10 -> ss01-12 -> cs02-11)
-            value: all
-          - name: cs07-10 (RE-CS-07 NOWIFI 金丝雀)
-            value: cs07-10
-          - name: ss01-12 (RE-SS-01 800MB RAM)
-            value: ss01-12
-          - name: cs02-11 (RE-CS-02 办公室主力)
-            value: cs02-11
-      CS07_BUILD_RUN_ID:
-        name: RE-CS-07 Build Run ID（可选）
-        description: 填写 GitHub RE-CS-07-BUILD.yml 成功运行 ID；留空则仅执行 SSH 只读预检
-        type: input
-        required: false
-        default: ""
-      MESH_BUILD_RUN_ID:
-        name: RE-Mesh Build Run ID（可选）
-        description: 填写 GitHub RE-Mesh-BUILD.yml 成功运行 ID；留空则仅执行 SSH 只读预检
-        type: input
-        required: false
-        default: ""
+    buttons:
+      - name: 车队只读预检 PREFLIGHT
+        description: 临时接入武汉 Headscale Tailnet，执行只读 SSH 身份、/data 挂载预检；如填写 Build Run ID 则同步验证 age 解密与 SHA256SUMS（零刷机风险）。
+        event: web_trigger_preflight
+        groupName: OpenWrt Fleet CD
+        permissions:
+          roles:
+            - owner
+            - master
+        inputs:
+          TARGET:
+            name: 预检目标
+            description: 选择单台设备或全车队（严格按 cs07-10 -> ss01-12 -> cs02-11 顺序）
+            type: select
+            required: true
+            default: all
+            options:
+              - name: 全车队 (cs07-10 -> ss01-12 -> cs02-11)
+                value: all
+              - name: cs07-10 (RE-CS-07 NOWIFI 金丝雀)
+                value: cs07-10
+              - name: ss01-12 (RE-SS-01 800MB RAM)
+                value: ss01-12
+              - name: cs02-11 (RE-CS-02 办公室主力)
+                value: cs02-11
+          CS07_BUILD_RUN_ID:
+            name: RE-CS-07 Build Run ID（可选）
+            description: 填写 GitHub RE-CS-07-BUILD.yml 成功运行 ID；留空则仅执行 SSH 只读预检
+            type: input
+            required: false
+            default: ""
+          MESH_BUILD_RUN_ID:
+            name: RE-Mesh Build Run ID（可选）
+            description: 填写 GitHub RE-Mesh-BUILD.yml 成功运行 ID；留空则仅执行 SSH 只读预检
+            type: input
+            required: false
+            default: ""
 
-  - name: 受控串行灰度升级 DEPLOY
-    description: 解密校验 GitHub 加密固件产物后，通过 Tailscale MagicDNS 执行 sysupgrade -b/-f 无损保留配置升级。全车队严格按 cs07-10 -> ss01-12 -> cs02-11 串行，任一失败立即熔断。
-    event: web_trigger_deploy
-    groupName: OpenWrt Fleet CD
-    permissions:
-      roles:
-        - owner
-        - master
-    inputs:
-      TARGET:
-        name: 升级目标
-        description: 默认仅升级第 1 站金丝雀 cs07-10；确认金丝雀稳定后再放行后续节点
-        type: select
-        required: true
-        default: cs07-10
-        options:
-          - name: cs07-10 (第 1 站金丝雀 RE-CS-07)
-            value: cs07-10
-          - name: ss01-12 (第 2 站 RE-SS-01)
-            value: ss01-12
-          - name: cs02-11 (第 3 站 RE-CS-02 主力网关)
-            value: cs02-11
-          - name: 全车队串行 (cs07-10 -> ss01-12 -> cs02-11)
-            value: all
-      CS07_BUILD_RUN_ID:
-        name: RE-CS-07 Build Run ID
-        description: 目标包含 cs07-10 时必填（来自 GitHub RE-CS-07-BUILD.yml 绿灯运行）
-        type: input
-        required: false
-        default: ""
-      MESH_BUILD_RUN_ID:
-        name: RE-Mesh Build Run ID
-        description: 目标包含 ss01-12 或 cs02-11 时必填（来自 GitHub RE-Mesh-BUILD.yml 绿灯运行）
-        type: input
-        required: false
-        default: ""
-      CONFIRM_FLASH:
-        name: 二次确认口令
-        description: 必须精确输入 FLASH-APPROVED 才会放行真机刷写
-        type: input
-        required: true
-        default: ""
+      - name: 受控串行灰度升级 DEPLOY
+        description: 解密校验 GitHub 加密固件产物后，通过 Tailscale MagicDNS 执行 sysupgrade -b/-f 无损保留配置升级。全车队严格按 cs07-10 -> ss01-12 -> cs02-11 串行，任一失败立即熔断。
+        event: web_trigger_deploy
+        groupName: OpenWrt Fleet CD
+        permissions:
+          roles:
+            - owner
+            - master
+        inputs:
+          TARGET:
+            name: 升级目标
+            description: 默认仅升级第 1 站金丝雀 cs07-10；确认金丝雀稳定后再放行后续节点
+            type: select
+            required: true
+            default: cs07-10
+            options:
+              - name: cs07-10 (第 1 站金丝雀 RE-CS-07)
+                value: cs07-10
+              - name: ss01-12 (第 2 站 RE-SS-01)
+                value: ss01-12
+              - name: cs02-11 (第 3 站 RE-CS-02 主力网关)
+                value: cs02-11
+              - name: 全车队串行 (cs07-10 -> ss01-12 -> cs02-11)
+                value: all
+          CS07_BUILD_RUN_ID:
+            name: RE-CS-07 Build Run ID
+            description: 目标包含 cs07-10 时必填（来自 GitHub RE-CS-07-BUILD.yml 绿灯运行）
+            type: input
+            required: false
+            default: ""
+          MESH_BUILD_RUN_ID:
+            name: RE-Mesh Build Run ID
+            description: 目标包含 ss01-12 或 cs02-11 时必填（来自 GitHub RE-Mesh-BUILD.yml 绿灯运行）
+            type: input
+            required: false
+            default: ""
+          CONFIRM_FLASH:
+            name: 二次确认口令
+            description: 必须精确输入 FLASH-APPROVED 才会放行真机刷写
+            type: input
+            required: true
+            default: ""
