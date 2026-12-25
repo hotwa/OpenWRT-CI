@@ -8,6 +8,7 @@ import {setTimeout as wait} from 'node:timers/promises';
 import {shell} from './adb.mjs';
 import {ensureLogger} from './quota-logger.mjs';
 import {reconcile} from './local-failover.mjs';
+import {createUsbTetherHealer} from './usb-tether-heal.mjs';
 export const remotePath='/tmp/cpe6-maint/route-audit';
 export const firmwarePath='/usr/libexec/cpe5g-ipv6/route-audit';
 export const hashOf=b=>createHash('sha256').update(b).digest('hex');
@@ -52,10 +53,15 @@ export async function monitor({signal,localReconcile=reconcile,maintenance,sleep
 }
 export async function main(){
  if(fs.readFileSync('/tmp/sysinfo/board_name','utf8').trim()!=='jdcloud,re-ss-01')throw Error('CPE board mismatch');
- const body=fs.readFileSync(firmwarePath),abort=new AbortController();
+ const body=fs.readFileSync(firmwarePath),abort=new AbortController(),healer=createUsbTetherHealer();
  const stop=()=>abort.abort();for(const s of ['SIGTERM','SIGINT','SIGHUP'])process.on(s,stop);
  try{
   await monitor({signal:abort.signal,maintenance:async()=>{
+   try{
+    const res=await healer.check({signal:abort.signal});
+    if(res.healed)console.log('CPE USB tethering healed via out-of-band USB ADB');
+   }catch(e){if(!abort.signal.aborted)console.error('CPE USB tethering recovery deferred:',e.message);}
+   if(abort.signal.aborted)return;
    try{await ensureLogger({signal:abort.signal});}catch(e){if(!abort.signal.aborted)console.error('CPE quota logger recovery deferred:',e.message);}
    if(abort.signal.aborted)return;
    try{if(await provision({body,signal:abort.signal}))console.log('CPE route audit provisioned');}

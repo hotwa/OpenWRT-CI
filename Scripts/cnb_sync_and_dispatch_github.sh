@@ -58,7 +58,7 @@ classify_changed_files() {
       .cnb.yml|.cnb/*|docs/*|README.md|AGENTS.md|.gitignore|.gitattributes)
         continue
         ;;
-      Scripts/cnb_*.sh|Scripts/FirmwareFleetDeploy.sh|Scripts/fleet_resource_probe.sh|Scripts/probe_re_*.sh|Scripts/fleet_acceptance_check.sh|tests/*|.github/workflows/FIRMWARE-FLEET-CD.yml)
+      Scripts/cnb_*.sh|Scripts/FirmwareFleetDeploy.sh|Scripts/fleet_resource_probe.sh|Scripts/probe_re_*.sh|Scripts/fleet_acceptance_check.sh|Scripts/ConfigureCpe*.sh|Scripts/cpe5g*|Scripts/fetch_cpe_api_image.py|Scripts/patch_mwan3_nft_compat.py|tests/*|.github/workflows/FIRMWARE-FLEET-CD.yml|.github/workflows/CPE-5G.yml)
         continue
         ;;
       Config/IPQ60XX-RE-CS-07-NOWIFI.txt|.github/workflows/RE-CS-07-BUILD.yml)

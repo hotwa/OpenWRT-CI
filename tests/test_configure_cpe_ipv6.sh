@@ -14,7 +14,8 @@ fi
 for path in lib/netifd/proto/cpe6.sh usr/sbin/cpe5g-ipv6 usr/libexec/cpe5g-ipv6-reconcile usr/libexec/cpe5g-lucky-origin-start usr/libexec/cpe5g-ipv6/select-origin-ipv6 usr/libexec/cpe5g-ipv6/deploy-origin-certificate etc/init.d/cpe5g-lucky-origin etc/init.d/cpe5g-ipv6-reconcile etc/init.d/cpe6-route-audit-bootstrap etc/uci-defaults/93-cpe-5g-ipv6; do
  [ -x "$TMP_DIR/on/$path" ]; sh -n "$TMP_DIR/on/$path"
 done
-for module in adb model probe worker audit-bootstrap quota-logger local-failover public-access select-origin-ipv6 lucky-origin deploy-origin-certificate; do node --check "$TMP_DIR/on/usr/libexec/cpe5g-ipv6/$module.mjs"; done
+for module in adb model probe worker audit-bootstrap usb-tether-heal quota-logger local-failover public-access select-origin-ipv6 lucky-origin deploy-origin-certificate; do node --check "$TMP_DIR/on/usr/libexec/cpe5g-ipv6/$module.mjs"; done
+[ -x "$TMP_DIR/on/usr/libexec/cpe5g-ipv6/usb-adb-shell.py" ]
 grep -Fxq '{"enabled":false}' "$TMP_DIR/on/etc/cpe5g/public-origin.json"
 grep -Fxq '/etc/lucky/' "$TMP_DIR/on/lib/upgrade/keep.d/cpe5g-lucky"
 test -s "$TMP_DIR/on/usr/share/cpe5g-origin/input-fence.nft"
