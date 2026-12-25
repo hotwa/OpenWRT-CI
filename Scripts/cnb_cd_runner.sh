@@ -111,9 +111,10 @@ main() {
   secret_dir="$work_dir/secrets"
   artifacts_dir="$work_dir/artifacts"
   ts_env_file="$work_dir/tailscale-env"
+  _CNB_CD_CLEANUP_DIR="$work_dir"
   cleanup() {
     bash "$SCRIPT_DIR/cleanup_ci_tailscale.sh" >/dev/null 2>&1 || true
-    rm -rf "$work_dir"
+    [ -n "${_CNB_CD_CLEANUP_DIR:-}" ] && rm -rf "$_CNB_CD_CLEANUP_DIR"
   }
   trap cleanup EXIT
 

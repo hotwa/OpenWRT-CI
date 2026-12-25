@@ -84,7 +84,9 @@ main() {
   scan_repo_safety
 
   askpass_file="$(mktemp)"
-  trap 'rm -f "$askpass_file"' EXIT
+  # Expand path now because `local` variables leave scope before EXIT traps fire under `set -u`.
+  # shellcheck disable=SC2064
+  trap "rm -f '$askpass_file'" EXIT
   chmod 0700 "$askpass_file"
   cat > "$askpass_file" <<'EOF'
 #!/bin/sh
