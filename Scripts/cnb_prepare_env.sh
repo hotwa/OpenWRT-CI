@@ -3,6 +3,38 @@
 set -euo pipefail
 
 MODE="${1:-}"
+install_node24() {
+  local node_major=0 node_ver="24.20.0" arch tmp_dir url
+  if command -v node >/dev/null 2>&1; then
+    node_major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+  fi
+  if [ "$node_major" -ge 22 ]; then
+    node --version
+    return 0
+  fi
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64) arch=x64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *)
+      echo "ERROR: unsupported architecture for Node 24: $arch" >&2
+      exit 1
+      ;;
+  esac
+  tmp_dir="$(mktemp -d)"
+  trap 'rm -rf "$tmp_dir"' RETURN
+  for base in "https://npmmirror.com/mirrors/node" "https://nodejs.org/dist"; do
+    url="${base}/v${node_ver}/node-v${node_ver}-linux-${arch}.tar.xz"
+    if curl -fsSL --retry 2 --connect-timeout 20 --max-time 180 "$url" -o "$tmp_dir/node.tar.xz"; then
+      $SUDO tar -xJf "$tmp_dir/node.tar.xz" -C /usr/local --strip-components=1
+      node --version
+      return 0
+    fi
+  done
+  echo "ERROR: failed to download Node.js v${node_ver} for linux-${arch}" >&2
+  exit 1
+}
+
 case "$MODE" in
   smoke|sync|cd) ;;
   *)
@@ -138,6 +170,7 @@ case "$MODE" in
       findutils gawk git gzip iproute2 jq nodejs openssh-client openssl patch \
       procps python3 python3-yaml rsync shellcheck tar unzip util-linux wget \
       xxd xz-utils zip zstd
+    install_node24
     ;;
   sync)
     install_apt_packages ca-certificates coreutils curl gawk git jq tar
