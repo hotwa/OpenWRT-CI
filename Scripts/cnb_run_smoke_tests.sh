@@ -13,6 +13,7 @@ if command -v dos2unix >/dev/null 2>&1; then
 fi
 
 for test_file in ./tests/test_*.sh; do
+  echo "==> Running $test_file"
   case "$test_file" in
     ./tests/test_cpe_public_management.sh|./tests/test_cpe_quota_ledger.sh)
       if [ "$(id -u)" -eq 0 ]; then

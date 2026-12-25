@@ -134,9 +134,10 @@ install_gh_cli() {
 case "$MODE" in
   smoke)
     install_apt_packages \
-      bash ca-certificates coreutils curl dos2unix file findutils gawk git gzip \
-      iproute2 jq nodejs openssl procps python3 python3-yaml rsync shellcheck tar \
-      unzip util-linux xz-utils
+      bash binutils bzip2 ca-certificates coreutils curl diffutils dos2unix file \
+      findutils gawk git gzip iproute2 jq nodejs openssh-client openssl patch \
+      procps python3 python3-yaml rsync shellcheck tar unzip util-linux wget \
+      xxd xz-utils zip zstd
     ;;
   sync)
     install_apt_packages ca-certificates coreutils curl gawk git jq tar
