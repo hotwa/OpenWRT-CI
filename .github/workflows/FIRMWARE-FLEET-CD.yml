@@ -4,15 +4,25 @@ on:
   workflow_dispatch:
     inputs:
       BUILD_RUN_ID:
-        description: 'Successful main-branch build run ID whose private artifact will be verified'
+        description: 'Legacy single successful main-branch build run ID (optional when per-family IDs are set)'
+        required: false
+        type: string
+        default: ''
+      CS07_BUILD_RUN_ID:
+        description: 'Successful main-branch RE-CS-07-BUILD.yml run ID (used for cs07-10)'
+        required: false
+        type: string
+        default: ''
+      MESH_BUILD_RUN_ID:
+        description: 'Successful main-branch RE-Mesh-BUILD.yml run ID (used for ss01-12 and cs02-11)'
         required: false
         type: string
         default: ''
       TARGET:
-        description: 'Registered device to inspect or upgrade; one device is handled per approved run'
+        description: 'Registered device or approved serial rollout (`all`: cs07-10 -> ss01-12 -> cs02-11)'
         required: false
         type: choice
-        options: [none, cs07-10, cs02-11, ss01-12]
+        options: [none, all, cs07-10, ss01-12, cs02-11]
         default: none
       PREFLIGHT:
         description: 'Perform read-only Tailnet SSH preflight for the chosen target'
@@ -20,7 +30,7 @@ on:
         type: boolean
         default: true
       DEPLOY:
-        description: 'After approval, transfer the verified sysupgrade image and run sysupgrade -c'
+        description: 'After approval, transfer the verified sysupgrade image and run guarded sysupgrade -b/-f'
         required: false
         type: boolean
         default: false
@@ -50,11 +60,37 @@ jobs:
         if: inputs.TARGET != 'none'
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.TARGET }}
           BUILD_RUN_ID: ${{ inputs.BUILD_RUN_ID }}
+          CS07_BUILD_RUN_ID: ${{ inputs.CS07_BUILD_RUN_ID }}
+          MESH_BUILD_RUN_ID: ${{ inputs.MESH_BUILD_RUN_ID }}
         run: |
           set -euo pipefail
-          [ -n "$BUILD_RUN_ID" ] || { echo 'ERROR: BUILD_RUN_ID is required for a device preflight or deployment' >&2; exit 1; }
-          bash Scripts/FirmwareFleetDeploy.sh validate-run --run-id "$BUILD_RUN_ID" --target '${{ inputs.TARGET }}'
+          case "$TARGET" in
+            all)
+              cs07_id="${CS07_BUILD_RUN_ID:-$BUILD_RUN_ID}"
+              mesh_id="${MESH_BUILD_RUN_ID:-$BUILD_RUN_ID}"
+              [ -n "$cs07_id" ] || { echo 'ERROR: CS07_BUILD_RUN_ID is required for TARGET=all' >&2; exit 1; }
+              [ -n "$mesh_id" ] || { echo 'ERROR: MESH_BUILD_RUN_ID is required for TARGET=all' >&2; exit 1; }
+              bash Scripts/FirmwareFleetDeploy.sh validate-run --run-id "$cs07_id" --target cs07-10
+              bash Scripts/FirmwareFleetDeploy.sh validate-run --run-id "$mesh_id" --target ss01-12
+              bash Scripts/FirmwareFleetDeploy.sh validate-run --run-id "$mesh_id" --target cs02-11
+              ;;
+            cs07-*)
+              run_id="${CS07_BUILD_RUN_ID:-$BUILD_RUN_ID}"
+              [ -n "$run_id" ] || { echo 'ERROR: CS07_BUILD_RUN_ID or BUILD_RUN_ID is required for cs07' >&2; exit 1; }
+              bash Scripts/FirmwareFleetDeploy.sh validate-run --run-id "$run_id" --target "$TARGET"
+              ;;
+            ss01-*|cs02-*)
+              run_id="${MESH_BUILD_RUN_ID:-$BUILD_RUN_ID}"
+              [ -n "$run_id" ] || { echo 'ERROR: MESH_BUILD_RUN_ID or BUILD_RUN_ID is required for mesh targets' >&2; exit 1; }
+              bash Scripts/FirmwareFleetDeploy.sh validate-run --run-id "$run_id" --target "$TARGET"
+              ;;
+            *)
+              echo "ERROR: unsupported target: $TARGET" >&2
+              exit 1
+              ;;
+          esac
 
   preflight:
     name: Read-only Tailnet preflight
@@ -127,6 +163,7 @@ jobs:
           HEADSCALE_LOGIN: ${{ secrets.HEADSCALE_URL }}
           FIRMWARE_CD_SSH_PRIVATE_KEY: ${{ secrets.FIRMWARE_CD_SSH_PRIVATE_KEY }}
           FIRMWARE_CD_KNOWN_HOSTS: ${{ secrets.FIRMWARE_CD_KNOWN_HOSTS }}
+          FIRMWARE_CD_AGE_PRIVATE_KEY: ${{ secrets.FIRMWARE_CD_AGE_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           : "${HEADSCALE_AUTHKEY:?HEADSCALE_CI_AUTHKEY is required}"
@@ -137,6 +174,11 @@ jobs:
           umask 077
           printf '%s\n' "$FIRMWARE_CD_SSH_PRIVATE_KEY" > "$RUNNER_TEMP/firmware-cd-ssh/id_ed25519"
           printf '%s\n' "$FIRMWARE_CD_KNOWN_HOSTS" > "$RUNNER_TEMP/firmware-cd-ssh/known_hosts"
+          if [ -n "${FIRMWARE_CD_AGE_PRIVATE_KEY:-}" ]; then
+            printf '%s\n' "$FIRMWARE_CD_AGE_PRIVATE_KEY" > "$RUNNER_TEMP/firmware-cd-ssh/age.key"
+            chmod 0600 "$RUNNER_TEMP/firmware-cd-ssh/age.key"
+            printf 'FIRMWARE_CD_AGE_KEY_FILE=%s\n' "$RUNNER_TEMP/firmware-cd-ssh/age.key" >> "$GITHUB_ENV"
+          fi
           cat > "$RUNNER_TEMP/firmware-cd-ssh/config" <<EOF
           Host *
             IdentityFile $RUNNER_TEMP/firmware-cd-ssh/id_ed25519
@@ -159,12 +201,19 @@ jobs:
       - name: Download and verify immutable source artifacts
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ inputs.BUILD_RUN_ID }}
+          CS07_BUILD_RUN_ID: ${{ inputs.CS07_BUILD_RUN_ID }}
+          MESH_BUILD_RUN_ID: ${{ inputs.MESH_BUILD_RUN_ID }}
         run: |
           set -euo pipefail
+          run_arg="auto"
+          if [ -n "${BUILD_RUN_ID:-}" ]; then
+            run_arg="$BUILD_RUN_ID"
+          fi
           bash Scripts/FirmwareFleetDeploy.sh fetch-verify \
             --inventory Config/firmware-fleet.json \
             --target '${{ inputs.TARGET }}' \
-            --run-id '${{ inputs.BUILD_RUN_ID }}' \
+            --run-id "$run_arg" \
             --output "$RUNNER_TEMP/firmware-cd-artifacts"
 
       - name: Transfer, validate, upgrade, and accept sequentially

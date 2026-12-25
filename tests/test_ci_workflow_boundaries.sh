@@ -155,8 +155,9 @@ grep -Fq 'sysupgrade -T' "$CD_SCRIPT" || {
   echo "firmware CD must validate a sysupgrade image before flashing" >&2
   exit 1
 }
-grep -Fq 'sysupgrade -c' "$CD_SCRIPT" || {
-  echo "firmware CD must retain configuration during sysupgrade" >&2
+grep -Fq 'sysupgrade -b' "$CD_SCRIPT" &&
+  grep -Fq 'sysupgrade -f' "$CD_SCRIPT" || {
+  echo "firmware CD must back up and restore configuration via sysupgrade -b/-f" >&2
   exit 1
 }
 if grep -Fq 'openwrt-ci-health' "$CD_SCRIPT"; then

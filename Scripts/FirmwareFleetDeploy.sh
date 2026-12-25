@@ -16,9 +16,9 @@ usage() {
 Usage:
   FirmwareFleetDeploy.sh validate-inventory --inventory PATH
   FirmwareFleetDeploy.sh validate-run --run-id ID --target ID
-  FirmwareFleetDeploy.sh preflight --inventory PATH --target ID|all --ssh-config PATH
-  FirmwareFleetDeploy.sh fetch-verify --inventory PATH --target ID|all --run-id ID --output DIR
-  FirmwareFleetDeploy.sh upgrade --inventory PATH --target ID|all --images-dir DIR --ssh-config PATH
+  FirmwareFleetDeploy.sh preflight --inventory PATH --target ID|ID1,ID2|all --ssh-config PATH
+  FirmwareFleetDeploy.sh fetch-verify --inventory PATH --target ID|ID1,ID2|all --run-id ID|auto --output DIR
+  FirmwareFleetDeploy.sh upgrade --inventory PATH --target ID|ID1,ID2|all --images-dir DIR --ssh-config PATH
 EOF
 	exit 2
 }
@@ -89,13 +89,45 @@ validate_inventory() {
 }
 
 records_for_target() {
-	local inventory="$1" target="$2" count
+	local inventory="$1" target="$2" count item rec
+	local -a preferred_order=(cs07-10 ss01-12 cs02-11) requested_ids=()
+	local -A emitted=() seen_req=()
+
 	validate_inventory "$inventory" >/dev/null
 	if [ "$target" = all ]; then
-		jq -c '.devices[]' "$inventory"
+		# Enforce approved canary-first serial rollout order: cs07-10 -> ss01-12 -> cs02-11.
+		for item in "${preferred_order[@]}"; do
+			count="$(jq --arg id "$item" '[.devices[] | select(.id == $id)] | length' "$inventory")"
+			if [ "$count" = 1 ]; then
+				jq -c --arg id "$item" '.devices[] | select(.id == $id)' "$inventory"
+				emitted["$item"]=1
+			fi
+		done
+		while IFS= read -r rec; do
+			item="$(jq -r '.id' <<<"$rec")"
+			if [ -z "${emitted[$item]:-}" ]; then
+				printf '%s\n' "$rec"
+				emitted["$item"]=1
+			fi
+		done < <(jq -c '.devices[]' "$inventory")
 		return 0
 	fi
-	valid_target_id "$target" || die "target must be a registry ID or all"
+
+	if [[ "$target" == *","* ]]; then
+		IFS=',' read -r -a requested_ids <<<"$target"
+		[ "${#requested_ids[@]}" -gt 0 ] || die "target list is empty"
+		for item in "${requested_ids[@]}"; do
+			valid_target_id "$item" || die "target must be a registry ID, comma-separated list, or all: $item"
+			[ -z "${seen_req[$item]:-}" ] || die "duplicate target in rollout list: $item"
+			count="$(jq --arg id "$item" '[.devices[] | select(.id == $id)] | length' "$inventory")"
+			[ "$count" = 1 ] || die "target is not registered: $item"
+			seen_req["$item"]=1
+			jq -c --arg id "$item" '.devices[] | select(.id == $id)' "$inventory"
+		done
+		return 0
+	fi
+
+	valid_target_id "$target" || die "target must be a registry ID, comma-separated list, or all"
 	count="$(jq --arg id "$target" '[.devices[] | select(.id == $id)] | length' "$inventory")"
 	[ "$count" = 1 ] || die "target is not registered: $target"
 	jq -c --arg id "$target" '.devices[] | select(.id == $id)' "$inventory"
@@ -120,6 +152,31 @@ validate_run_payload() {
 	[[ "$head_sha" =~ ^[a-f0-9]{40}$ ]] || die "source workflow run has an invalid head SHA"
 	[ "${workflow_path##*/}" = "$expected_workflow" ] || die "source workflow does not match $target (expected $expected_workflow, got ${workflow_path##*/})"
 	printf '%s' "$head_sha"
+}
+
+resolve_run_id_for_target() {
+	local id="$1" default_run_id="$2" resolved=""
+	case "$id" in
+		cs07-[0-9]*)
+			if [ -n "${CS07_BUILD_RUN_ID:-}" ]; then
+				resolved="$CS07_BUILD_RUN_ID"
+			elif [ "$default_run_id" != auto ]; then
+				resolved="$default_run_id"
+			fi
+			;;
+		ss01-[0-9]*|cs02-[0-9]*)
+			if [ -n "${MESH_BUILD_RUN_ID:-}" ]; then
+				resolved="$MESH_BUILD_RUN_ID"
+			elif [ "$default_run_id" != auto ]; then
+				resolved="$default_run_id"
+			fi
+			;;
+		*)
+			die "cannot resolve build run ID for unregistered target family: $id"
+			;;
+	esac
+	[[ "$resolved" =~ ^[1-9][0-9]*$ ]] || die "valid numeric build run id is required for $id (got: ${resolved:-empty})"
+	printf '%s' "$resolved"
 }
 
 validate_run() {
@@ -189,6 +246,47 @@ safe_artifact_members() {
 	done < <(unzip -Z1 "$archive")
 }
 
+ensure_age_binary() {
+	local age_cache_dir="$1" parent_dir
+	if [ -n "${FIRMWARE_CD_AGE_BIN:-}" ]; then
+		[ -x "$FIRMWARE_CD_AGE_BIN" ] || die "FIRMWARE_CD_AGE_BIN is not executable: $FIRMWARE_CD_AGE_BIN"
+		printf '%s' "$FIRMWARE_CD_AGE_BIN"
+		return 0
+	fi
+	if [ -x "$age_cache_dir/age" ]; then
+		printf '%s' "$age_cache_dir/age"
+		return 0
+	fi
+	# FetchAge.sh uses atomic renameat2(NOREPLACE), so the target directory must not exist.
+	rm -rf "$age_cache_dir"
+	parent_dir="$(dirname "$age_cache_dir")"
+	mkdir -p "$parent_dir"
+	bash "$SCRIPT_DIR/FetchAge.sh" "$age_cache_dir" >/dev/null || die "failed to fetch pinned age binary"
+	[ -x "$age_cache_dir/age" ] || die "fetched age binary is missing or not executable"
+	printf '%s' "$age_cache_dir/age"
+}
+
+prepare_extracted_artifact_dir() {
+	local raw_dir="$1" clear_dir="$2" age_cache_dir="$3" id="$4" age_key age_bin
+	[ -d "$raw_dir" ] || die "raw artifact directory is missing for $id"
+	if [ -f "$raw_dir/firmware.tar.age" ]; then
+		age_key="${FIRMWARE_CD_AGE_KEY_FILE:-}"
+		[ -n "$age_key" ] && [ -f "$age_key" ] || die "encrypted artifact for $id requires FIRMWARE_CD_AGE_KEY_FILE"
+		age_bin="$(ensure_age_binary "$age_cache_dir")"
+		# DecryptFirmwareArtifact.sh requires a non-existent output directory outside raw_dir.
+		rm -rf "$clear_dir"
+		bash "$SCRIPT_DIR/DecryptFirmwareArtifact.sh" "$age_bin" "$raw_dir" "$age_key" "$clear_dir" >/dev/null ||
+			die "failed to decrypt encrypted artifact for $id"
+		rm -rf "$raw_dir"
+	else
+		if [ -f "$raw_dir/ENCRYPTION.json" ]; then
+			die "incomplete encrypted artifact envelope for $id"
+		fi
+		rm -rf "$clear_dir"
+		mv "$raw_dir" "$clear_dir"
+	fi
+}
+
 verify_extracted_artifact() {
 	local artifact_dir="$1" config="$2" device="$3" expected_commit="$4"
 	local expected listed sorted_listed line digest filename image_count image
@@ -226,18 +324,24 @@ verify_extracted_artifact() {
 }
 
 fetch_verify() {
-	local inventory="$1" target="$2" run_id="$3" output_dir="$4"
-	local record id config device artifact_json artifact_count artifact_id archive extracted image run_json source_commit
+	local inventory="$1" target="$2" default_run_id="$3" output_dir="$4"
+	local record id config device resolved_run_id artifact_json artifact_count artifact_id archive raw_dir clear_dir age_cache_dir image run_json source_commit fleet_commit=""
 	need_command unzip
 	mkdir -p "$output_dir"
+	age_cache_dir="$output_dir/.age-tool"
 	: > "$output_dir/images.tsv"
 	while IFS= read -r record; do
 		id="$(jq -r '.id' <<<"$record")"
 		config="$(jq -r '.artifact_config' <<<"$record")"
 		device="$(jq -r '.artifact_device' <<<"$record")"
-		run_json="$(gh api "repos/$REPOSITORY/actions/runs/$run_id")" || die "cannot read workflow run $run_id"
+		resolved_run_id="$(resolve_run_id_for_target "$id" "$default_run_id")"
+		run_json="$(gh api "repos/$REPOSITORY/actions/runs/$resolved_run_id")" || die "cannot read workflow run $resolved_run_id for $id"
 		source_commit="$(validate_run_payload "$run_json" "$id")"
-		artifact_json="$(gh api --paginate "repos/$REPOSITORY/actions/runs/$run_id/artifacts")"
+		if [ -n "$fleet_commit" ] && [ "$source_commit" != "$fleet_commit" ]; then
+			die "mismatched workflow_commit across fleet targets: expected $fleet_commit, got $source_commit for $id"
+		fi
+		fleet_commit="$source_commit"
+		artifact_json="$(gh api --paginate "repos/$REPOSITORY/actions/runs/$resolved_run_id/artifacts")"
 		artifact_count="$(jq --arg config "$config" '[.artifacts[] | select(.expired == false and (.name | contains($config)))] | length' <<<"$artifact_json")"
 		[ "$artifact_count" = 1 ] || die "$id requires exactly one unexpired artifact for $config, found $artifact_count"
 		artifact_id="$(jq -r --arg config "$config" '.artifacts[] | select(.expired == false and (.name | contains($config))) | .id' <<<"$artifact_json")"
@@ -245,19 +349,231 @@ fetch_verify() {
 		gh api "repos/$REPOSITORY/actions/artifacts/$artifact_id/zip" > "$archive" || die "failed to download artifact for $id"
 		[ -s "$archive" ] || die "downloaded artifact is empty for $id"
 		safe_artifact_members "$archive"
-		extracted="$output_dir/$id"
-		mkdir -p "$extracted"
-		unzip -q "$archive" -d "$extracted"
-		image="$(verify_extracted_artifact "$extracted" "$config" "$device" "$source_commit")"
+		raw_dir="$output_dir/$id.raw"
+		clear_dir="$output_dir/$id"
+		rm -rf "$raw_dir"
+		mkdir -p "$raw_dir"
+		unzip -q "$archive" -d "$raw_dir"
+		prepare_extracted_artifact_dir "$raw_dir" "$clear_dir" "$age_cache_dir" "$id"
+		image="$(verify_extracted_artifact "$clear_dir" "$config" "$device" "$source_commit")"
 		printf '%s\t%s\t%s\n' "$id" "$image" "$source_commit" >> "$output_dir/images.tsv"
-		echo "artifact verified: $id"
+		echo "artifact verified: $id (run=$resolved_run_id commit=${source_commit:0:12})"
 	done < <(records_for_target "$inventory" "$target")
+}
+
+quiesce_remote_for_upgrade() {
+	local ssh_config="$1" fqdn="$2" mode="$3"
+	remote_exec "$ssh_config" "$fqdn" "MODE='$mode' sh -s" <<'REMOTE_EOF'
+set -eu
+state_file=/tmp/fw-cd-quiesced.state
+touch "$state_file"
+
+stop_and_record() {
+	svc="$1"
+	if [ -x "/etc/init.d/$svc" ]; then
+		was_running=0
+		if "/etc/init.d/$svc" running >/dev/null 2>&1; then
+			was_running=1
+		fi
+		if [ "$was_running" -eq 1 ]; then
+			"/etc/init.d/$svc" stop >/dev/null 2>&1 || true
+			if ! grep -Fxq "$svc" "$state_file" 2>/dev/null; then
+				printf '%s\n' "$svc" >> "$state_file"
+			fi
+		fi
+	fi
+}
+
+board="$(cat /tmp/sysinfo/board_name 2>/dev/null || true)"
+if [ "$MODE" = pre ]; then
+	if [ -x /etc/init.d/gecoosac ]; then
+		stop_and_record gecoosac
+		i=0
+		while [ "$i" -lt 5 ]; do
+			/etc/init.d/gecoosac running >/dev/null 2>&1 || break
+			sleep 1
+			i=$((i + 1))
+		done
+	fi
+	if [ "$board" = jdcloud,re-ss-01 ]; then
+		for svc in multica containerd-test nikki; do
+			stop_and_record "$svc"
+		done
+	fi
+	sync
+elif [ "$MODE" = lowmem ]; then
+	for svc in multica containerd-test nikki; do
+		stop_and_record "$svc"
+	done
+	sync
+	echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true
+	sleep 2
+else
+	echo "invalid quiesce mode: $MODE" >&2
+	exit 1
+fi
+REMOTE_EOF
+}
+
+restore_remote_quiesced_services() {
+	local ssh_config="$1" fqdn="$2"
+	remote_exec "$ssh_config" "$fqdn" 'sh -s' >/dev/null 2>&1 <<'REMOTE_EOF' || true
+state_file=/tmp/fw-cd-quiesced.state
+[ -f "$state_file" ] || exit 0
+for svc in nikki containerd-test multica gecoosac; do
+	if grep -Fxq "$svc" "$state_file" 2>/dev/null && [ -x "/etc/init.d/$svc" ]; then
+		"/etc/init.d/$svc" start >/dev/null 2>&1 || true
+	fi
+done
+rm -f "$state_file"
+REMOTE_EOF
+}
+
+create_verified_remote_backup() {
+	local ssh_config="$1" fqdn="$2" expected_commit="$3" new_short old_raw old_short backup_tar
+	old_raw="$(remote_exec "$ssh_config" "$fqdn" 'cat /etc/openwrt-ci/firmware-commit 2>/dev/null || true' | tr -d '[:space:]' | tr 'A-F' 'a-f')"
+	if [[ "$old_raw" =~ ^[0-9a-f]{12,40}$ ]]; then
+		old_short="${old_raw:0:12}"
+	else
+		old_short="unknown"
+	fi
+	new_short="${expected_commit:0:12}"
+	backup_tar="/data/backup/sysupgrade-pre-${old_short}-to-${new_short}.tar.gz"
+	remote_exec "$ssh_config" "$fqdn" "BACKUP_TAR='$backup_tar' sh -s" <<'REMOTE_EOF'
+set -eu
+mkdir -p /data/backup
+if sysupgrade -l | grep -Eq '^/?data/'; then
+	echo "keep list contains /data entries; refusing backup" >&2
+	exit 1
+fi
+rm -f "$BACKUP_TAR"
+sysupgrade -b "$BACKUP_TAR"
+[ -s "$BACKUP_TAR" ] || { echo "backup archive is empty: $BACKUP_TAR" >&2; exit 1; }
+gzip -t "$BACKUP_TAR" || { echo "backup archive failed gzip integrity check: $BACKUP_TAR" >&2; exit 1; }
+list_file="/tmp/fw-cd-backup.$$"
+trap 'rm -f "$list_file"' EXIT
+tar -tzf "$BACKUP_TAR" >"$list_file"
+[ -s "$list_file" ] || { echo "backup archive member list is empty" >&2; exit 1; }
+if grep -Eq '^/?data/' "$list_file"; then
+	echo "backup archive unexpectedly contains /data entries" >&2
+	exit 1
+fi
+ls -1t /data/backup/sysupgrade-pre-*.tar.gz 2>/dev/null | awk 'NR > 10' | while IFS= read -r old_bak; do
+	[ -n "$old_bak" ] && rm -f "$old_bak"
+done
+sync
+REMOTE_EOF
+	printf '%s' "$backup_tar"
+}
+
+verify_post_boot_business_health() {
+	local record="$1" ssh_config="$2" board fqdn
+	board="$(jq -r '.board' <<<"$record")"
+	fqdn="$(jq -r '.magicdns' <<<"$record")"
+	remote_exec "$ssh_config" "$fqdn" "EXPECTED_BOARD='$board' sh -s" <<'REMOTE_EOF'
+set -eu
+data_state="$(sed -n 's/^state=//p' /var/run/data-runtime.status 2>/dev/null | head -n 1)"
+[ "$data_state" = persistent ] || { echo "data_runtime=$data_state"; exit 1; }
+data_dev="$(awk '$2 == "/data" && $1 ~ /^\/dev\// && $3 !~ /^(overlay|tmpfs|ramfs|squashfs)$/ { print $1; exit }' /proc/mounts)"
+[ -n "$data_dev" ] || { echo "data_mount=missing"; exit 1; }
+data_free="$(df -Ph /data 2>/dev/null | awk 'NR == 2 { print $4 }')"
+[ -n "$data_free" ] || data_free="unknown"
+data_summary="persistent(${data_dev},free=${data_free})"
+
+ts_ip="$(ip -4 -o addr show dev tailscale0 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | grep '^100\.64\.' | head -n 1 || true)"
+if [ -z "$ts_ip" ]; then
+	ts_ip="$(tailscale ip -4 2>/dev/null | grep '^100\.64\.' | head -n 1 || true)"
+fi
+[ -n "$ts_ip" ] || { echo "tailscale0_ipv4=missing"; exit 1; }
+ts_route_state="ok"
+if ! ip route show table 52 2>/dev/null | grep -q .; then
+	ts_backend="$(tailscale status --json 2>/dev/null | jsonfilter -e '@.BackendState' 2>/dev/null || true)"
+	if [ "$ts_backend" = Running ]; then
+		ts_route_state="running-no-table52"
+	else
+		echo "tailscale_route_state=${ts_backend:-down}"
+		exit 1
+	fi
+fi
+ts_summary="${ts_ip}(route=${ts_route_state})"
+
+not_running=""
+ok_services=""
+for svc in tailscale dropbear nikki openwrt-mcp containerd-test; do
+	if [ -x "/etc/init.d/$svc" ] && "/etc/init.d/$svc" enabled >/dev/null 2>&1; then
+		if "/etc/init.d/$svc" running >/dev/null 2>&1; then
+			ok_services="${ok_services:+${ok_services},}${svc}"
+		else
+			not_running="${not_running:+${not_running},}${svc}"
+		fi
+	fi
+done
+
+if [ "$EXPECTED_BOARD" = jdcloud,re-cs-02 ]; then
+	for svc in picoclaw acp-mcpd; do
+		if [ ! -x "/etc/init.d/$svc" ] || ! "/etc/init.d/$svc" enabled >/dev/null 2>&1; then
+			echo "cs02_required_service_missing_or_disabled=${svc}"
+			exit 1
+		fi
+		if "/etc/init.d/$svc" running >/dev/null 2>&1; then
+			ok_services="${ok_services:+${ok_services},}${svc}"
+		else
+			not_running="${not_running:+${not_running},}${svc}"
+		fi
+	done
+elif [ "$EXPECTED_BOARD" = jdcloud,re-ss-01 ]; then
+	if [ -x /usr/bin/picoclaw ] || [ -x /usr/sbin/acp-mcpd ]; then
+		echo "ss01_forbidden_heavy_binary_present"
+		exit 1
+	fi
+fi
+
+if [ -n "$not_running" ]; then
+	echo "services_not_running=${not_running}"
+	exit 1
+fi
+
+shadowed=""
+for svc in nikki openwrt-mcp containerd-test picoclaw acp-mcpd; do
+	if [ -f "/etc/init.d/$svc" ] && [ -f "/rom/etc/init.d/$svc" ]; then
+		if ! cmp -s "/etc/init.d/$svc" "/rom/etc/init.d/$svc"; then
+			shadowed="${shadowed:+${shadowed},}${svc}"
+		fi
+	fi
+done
+if [ -n "$shadowed" ]; then
+	rom_summary="rom_shadowed=${shadowed}"
+else
+	rom_summary="rom=clean"
+fi
+
+printf '%s\t%s\t%s\t%s\n' "$data_summary" "$ts_summary" "${ok_services:-none}" "$rom_summary"
+REMOTE_EOF
+}
+
+emit_acceptance_summary() {
+	local id="$1" board="$2" boot_before="$3" boot_after="$4" boot_commit="$5" health_tsv="$6"
+	local data_summary ts_summary services_summary rom_summary summary_file block
+	IFS=$'\t' read -r data_summary ts_summary services_summary rom_summary <<<"$health_tsv"
+	block="$(printf '%s\n' \
+		"| Device | Board | Commit | Boot ID | /data | tailscale0 | Services | /rom Check |" \
+		"| --- | --- | --- | --- | --- | --- | --- | --- |" \
+		"| \`${id}\` | \`${board}\` | \`${boot_commit:0:12}\` | \`${boot_before:0:8}\` -> \`${boot_after:0:8}\` | ${data_summary} | ${ts_summary} | ${services_summary} | ${rom_summary} |")"
+	printf '%s\n' "$block"
+	summary_file="${FIRMWARE_CD_SUMMARY_FILE:-${GITHUB_STEP_SUMMARY:-}}"
+	if [ -n "$summary_file" ]; then
+		printf '\n### Acceptance: %s\n\n%s\n' "$id" "$block" >> "$summary_file"
+	fi
 }
 
 upgrade_record() {
 	local record="$1" ssh_config="$2" image="$3" expected_commit="$4"
-	local id fqdn image_name remote_path verified_path local_sha remote_sha guard_local guard_remote local_guard_sha remote_guard_sha boot_before boot_after boot_commit attempt=0
+	local id board fqdn image_name remote_path verified_path local_sha remote_sha guard_local guard_remote local_guard_sha remote_guard_sha
+	local space_try check_output backup_tar boot_before boot_after boot_commit health_tsv last_health_detail=""
+	local initial_wait poll_interval max_attempts attempt=0
+
 	id="$(jq -r '.id' <<<"$record")"
+	board="$(jq -r '.board' <<<"$record")"
 	fqdn="$(jq -r '.magicdns' <<<"$record")"
 	[ -f "$image" ] || die "verified image is missing for $id"
 	[[ "$expected_commit" =~ ^[a-f0-9]{40}$ ]] || die "verified workflow commit is missing or invalid for $id"
@@ -265,8 +581,12 @@ upgrade_record() {
 	[[ "$image_name" =~ ^[A-Za-z0-9._-]+$ ]] || die "unsafe image filename"
 	remote_path="/data/firmware-cd/incoming/$image_name"
 
+	initial_wait="${FIRMWARE_CD_INITIAL_BOOT_WAIT:-5}"
+	poll_interval="${FIRMWARE_CD_POLL_INTERVAL:-10}"
+	max_attempts="${FIRMWARE_CD_MAX_BOOT_ATTEMPTS:-60}"
+
 	preflight_record "$record" "$ssh_config"
-	remote_exec "$ssh_config" "$fqdn" 'install -d -m 700 /data/firmware-cd/incoming'
+	remote_exec "$ssh_config" "$fqdn" 'install -d -m 700 /data/firmware-cd /data/firmware-cd/incoming /data/backup'
 	RSYNC_RSH="ssh -F $ssh_config -o BatchMode=yes" rsync --partial --checksum --protect-args "$image" "root@$fqdn:$remote_path"
 	guard_local="$SCRIPT_DIR/../files/usr/sbin/openwrt-upgrade-space"
 	[ -x "$guard_local" ] || die "local upgrade-space guard is missing"
@@ -278,33 +598,79 @@ upgrade_record() {
 	local_guard_sha="$(sha256sum "$guard_local" | awk '{print $1}')"
 	remote_guard_sha="$(remote_exec "$ssh_config" "$fqdn" "sha256sum '$guard_remote' | cut -d ' ' -f1")"
 	[ "$local_guard_sha" = "$remote_guard_sha" ] || die "$id remote upgrade-space guard checksum mismatch"
-	remote_exec "$ssh_config" "$fqdn" "chmod 0755 '$guard_remote' && '$guard_remote' check '$remote_path'"
-	remote_exec "$ssh_config" "$fqdn" "sysupgrade -T '$remote_path'"
+
+	quiesce_remote_for_upgrade "$ssh_config" "$fqdn" pre
+	for space_try in 1 2; do
+		if check_output="$(remote_exec "$ssh_config" "$fqdn" "chmod 0755 '$guard_remote' && '$guard_remote' check '$remote_path'" 2>&1)"; then
+			printf '%s\n' "$check_output"
+			break
+		fi
+		if [ "$space_try" -eq 1 ] && [[ "$check_output" == *"MemAvailable="* ]]; then
+			echo "low MemAvailable on $id; pausing heavy userland services before retry" >&2
+			quiesce_remote_for_upgrade "$ssh_config" "$fqdn" lowmem
+			continue
+		fi
+		printf '%s\n' "$check_output" >&2
+		restore_remote_quiesced_services "$ssh_config" "$fqdn"
+		die "$id failed pre-upgrade space/memory gate"
+	done
+
+	if ! backup_tar="$(create_verified_remote_backup "$ssh_config" "$fqdn" "$expected_commit")"; then
+		restore_remote_quiesced_services "$ssh_config" "$fqdn"
+		die "$id failed to create verified pre-upgrade backup"
+	fi
+	echo "verified pre-upgrade backup ready: $id ($backup_tar)"
+
+	if ! remote_exec "$ssh_config" "$fqdn" "sysupgrade -T '$remote_path'"; then
+		restore_remote_quiesced_services "$ssh_config" "$fqdn"
+		die "$id image validation failed"
+	fi
 	# The pinned platform stages the image here even during -T. Verify and reuse
 	# that copy; missing or different bytes must abort before a flash command.
 	verified_path=/tmp/sysupgrade.img
 	remote_sha="$(remote_exec "$ssh_config" "$fqdn" "sha256sum '$verified_path' | cut -d ' ' -f1")"
-	[ "$local_sha" = "$remote_sha" ] || die "$id verified tmp image checksum mismatch"
-	remote_exec "$ssh_config" "$fqdn" "'$guard_remote' check '$verified_path'"
+	if [ "$local_sha" != "$remote_sha" ]; then
+		restore_remote_quiesced_services "$ssh_config" "$fqdn"
+		die "$id verified tmp image checksum mismatch"
+	fi
+	if ! remote_exec "$ssh_config" "$fqdn" "'$guard_remote' check '$verified_path'"; then
+		restore_remote_quiesced_services "$ssh_config" "$fqdn"
+		die "$id post-test space/memory gate failed"
+	fi
+	if ! remote_exec "$ssh_config" "$fqdn" "[ -s '$backup_tar' ] && gzip -t '$backup_tar'"; then
+		restore_remote_quiesced_services "$ssh_config" "$fqdn"
+		die "$id backup integrity re-check failed before flash"
+	fi
 	boot_before="$(remote_exec "$ssh_config" "$fqdn" cat /proc/sys/kernel/random/boot_id)"
-	echo "sysupgrade starting: $id"
+	echo "sysupgrade starting: $id (backup=$backup_tar)"
 	set +e
-	remote_exec "$ssh_config" "$fqdn" "sysupgrade -c '$verified_path'"
+	remote_exec "$ssh_config" "$fqdn" \
+		"nohup sh -c \"sleep 2; exec sysupgrade -f '$backup_tar' '$verified_path'\" >/data/firmware-cd/last-upgrade.log 2>&1 </dev/null &"
 	set -e
 
-	while [ "$attempt" -lt 60 ]; do
+	[ "$initial_wait" -le 0 ] || sleep "$initial_wait"
+	while [ "$attempt" -lt "$max_attempts" ]; do
 		if boot_after="$(remote_exec "$ssh_config" "$fqdn" cat /proc/sys/kernel/random/boot_id 2>/dev/null)"; then
 			if [ "$boot_after" != "$boot_before" ] &&
 				boot_commit="$(remote_exec "$ssh_config" "$fqdn" cat /etc/openwrt-ci/firmware-commit 2>/dev/null)" &&
 				[ "$boot_commit" = "$expected_commit" ] &&
 				preflight_record "$record" "$ssh_config" >/dev/null; then
-				echo "post-boot acceptance passed: $id"
-				return 0
+				if health_tsv="$(verify_post_boot_business_health "$record" "$ssh_config" 2>&1)"; then
+					remote_exec "$ssh_config" "$fqdn" "rm -f '$remote_path' '$guard_remote'" >/dev/null 2>&1 || true
+					emit_acceptance_summary "$id" "$board" "$boot_before" "$boot_after" "$boot_commit" "$health_tsv"
+					echo "post-boot acceptance passed: $id"
+					return 0
+				else
+					last_health_detail="$health_tsv"
+				fi
 			fi
 		fi
 		attempt=$((attempt + 1))
-		sleep 10
+		[ "$poll_interval" -le 0 ] || sleep "$poll_interval"
 	done
+	if [ -n "$last_health_detail" ]; then
+		echo "ERROR: last business health failure for $id: $last_health_detail" >&2
+	fi
 	die "post-boot acceptance timed out for $id"
 }
 
