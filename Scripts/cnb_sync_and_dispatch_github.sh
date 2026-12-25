@@ -47,6 +47,9 @@ classify_changed_files() {
     DISPATCH_CS02=1
     return 0
   fi
+  if [ "${SKIP_FIRMWARE_BUILD_DISPATCH:-false}" = true ]; then
+    return 0
+  fi
 
   local path
   while IFS= read -r path; do
@@ -113,6 +116,9 @@ EOF
     changed_files=""
   fi
 
+  if git log -1 --pretty=%B "$HEAD_REF" 2>/dev/null | grep -Fq '[skip-fw-build]'; then
+    SKIP_FIRMWARE_BUILD_DISPATCH=true
+  fi
   classify_changed_files "$changed_files"
   echo "Dispatch plan: cs07=${DISPATCH_CS07} ss01=${DISPATCH_SS01} cs02=${DISPATCH_CS02}"
 

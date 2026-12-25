@@ -119,6 +119,12 @@ classify_changed_files 'Config/GENERAL.txt'
   echo "GENERAL.txt change must dispatch all 3 targets" >&2
   exit 1
 }
+SKIP_FIRMWARE_BUILD_DISPATCH=true classify_changed_files 'files/usr/sbin/openwrt-upgrade-space'
+[ "$DISPATCH_CS07" = 0 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 0 ] || {
+  echo "SKIP_FIRMWARE_BUILD_DISPATCH must suppress redundant firmware builds" >&2
+  exit 1
+}
+SKIP_FIRMWARE_BUILD_DISPATCH=false
 
 # Test cnb_cd_runner.sh approval gate & run ID checks (offline).
 # shellcheck source=/dev/null

@@ -23,7 +23,7 @@ prepare() {
 	is_tmpfs || die "/tmp is not a tmpfs mount"
 	case "$board" in
 		jdcloud,re-ss-01)
-			mount -o remount,size=512m /tmp || die "could not raise RE-SS-01 /tmp tmpfs limit to 512 MiB"
+			mount -o remount,size=576m /tmp || die "could not raise RE-SS-01 /tmp tmpfs limit to 576 MiB"
 			;;
 		jdcloud,re-cs-02|jdcloud,re-cs-07)
 			;;
@@ -56,7 +56,7 @@ case "${1:-}" in
 		# can be reused without allocating a second copy.
 		allocation_kib="$image_kib"
 		case "$image" in /tmp/*) allocation_kib=0 ;; esac
-		config_kib="$(du -sk /etc | awk 'NR == 1 { print $1 }')"
+		config_kib="$(du -xsk /etc | awk 'NR == 1 { print $1 }')"
 		case "$config_kib" in ''|*[!0-9]*) die "cannot estimate retained /etc configuration" ;; esac
 		required_kib=$(( allocation_kib + config_kib + 98304 ))
 		[ "$available_kib" -ge "$required_kib" ] ||
