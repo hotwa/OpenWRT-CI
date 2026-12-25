@@ -10,7 +10,7 @@ mock=r'''#!/usr/bin/python3
 import os,sys
 from pathlib import Path
 r=Path(os.environ['LUCKY_FIXTURE']);name=Path(sys.argv[0]).name;a=sys.argv[1:]
-if name=='logger':sys.exit(0)
+if name in ('logger','sync'):sys.exit(0)
 if name=='uci':sys.exit(1)
 if name=='ubus':print('{}');sys.exit(0)
 if name=='jsonfilter':
@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as temp:
   (r/'proc/mounts').write_text('/dev/fixture '+str(r/'data')+' ext4 rw 0 0\n')
   (r/'proc/self/mountinfo').write_text('')
   m=r/'mock';m.write_text(mock);m.chmod(0o755)
-  for n in ['logger','uci','ubus','jsonfilter','pgrep','mount','sleep','stat']:(r/'bin'/n).symlink_to(m)
+  for n in ['logger','sync','uci','ubus','jsonfilter','pgrep','mount','sleep','stat']:(r/'bin'/n).symlink_to(m)
   if setup:setup(r)
   paths=['/rom/etc/init.d/lucky','/etc/init.d/lucky','/etc/init.d/.lucky-cpe5g-new','/proc/self/mountinfo','/proc/mounts','/etc/init.d/wrtbak-firstboot-auto','/root/wrtbak/firstboot/gate.json','/var/run/cpe5g-lucky-persist','/etc/lucky','/data']
   text=re.sub('|'.join(re.escape(p) for p in sorted(paths,key=len,reverse=True)),lambda m:str(r/m[0].lstrip('/')),source)
