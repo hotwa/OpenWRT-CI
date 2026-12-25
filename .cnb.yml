@@ -1,0 +1,158 @@
+# CNB private control plane for hotwa/OpenWRT-CI:
+# - PR checks & NPC ("替我上班") run WITHOUT any secret-repository imports.
+# - main.push updates the CNB Markdown knowledge base and syncs clean code to GitHub.
+# - web_trigger_* / tag_deploy.* drive Wuhan Headscale Tailnet preflight and guarded
+#   serial sysupgrade -b/-f CD using secrets imported from the CNB keystore repo.
+#
+# Note: Replace `hotwa` in the `imports:` URLs below if your CNB root group slug differs.
+
+$:
+  pull_request:
+    - name: repository-smoke-tests
+      docker:
+        image: ubuntu:24.04
+      stages:
+        - name: prepare smoke test dependencies
+          script: bash Scripts/cnb_prepare_env.sh smoke
+        - name: run repository smoke tests
+          script: bash Scripts/cnb_run_smoke_tests.sh
+      failStages:
+        - name: notify-npc-repair
+          script: |
+            echo "================================================================="
+            echo "Repository Smoke Tests 失败！"
+            echo "请在当前 PR 评论区回复以下指令并勾选「替我上班」："
+            echo "  @owrt-maintainer 请分析本次冒烟测试失败原因，补齐最小修复并重新跑通测试。"
+            echo "================================================================="
+
+  issue.comment@npc:
+    - name: owrt-maintainer-issue-npc
+      docker:
+        image: cnbcool/default-npc:latest
+      stages:
+        - name: owrt-maintainer npc go
+          type: npc:go
+
+  pull_request.comment@npc:
+    - name: owrt-maintainer-pr-npc
+      docker:
+        image: cnbcool/default-npc:latest
+      stages:
+        - name: owrt-maintainer npc go
+          type: npc:go
+
+main:
+  push:
+    - name: update-knowledge-base
+      stages:
+        - name: build firmware knowledge base
+          type: knowledge:update
+          options:
+            include:
+              - "AGENTS.md"
+              - "README.md"
+              - "docs/**/*.md"
+            chunk_size: 1500
+            chunk_overlap: 200
+            issueSyncEnabled: true
+
+    - name: sync-to-github-and-dispatch
+      docker:
+        image: ubuntu:24.04
+      imports:
+        - https://cnb.cool/b2233/openwrt-ci-secrets/-/blob/main/github-sync.yml
+      stages:
+        - name: prepare sync dependencies
+          script: bash Scripts/cnb_prepare_env.sh sync
+        - name: sync clean main to github and dispatch builds
+          script: bash Scripts/cnb_sync_and_dispatch_github.sh
+
+  web_trigger_preflight:
+    - name: fleet-readonly-preflight
+      lock:
+        key: openwrt-fleet-cd
+        wait: false
+        expires: 3600
+      docker:
+        image: ubuntu:24.04
+      imports:
+        - https://cnb.cool/b2233/openwrt-ci-secrets/-/blob/main/firmware-cd.yml
+      env:
+        CNB_CD_MODE: preflight
+      stages:
+        - name: prepare cd dependencies
+          script: bash Scripts/cnb_prepare_env.sh cd
+        - name: run readonly tailnet preflight and optional artifact verify
+          script: bash Scripts/cnb_cd_runner.sh
+      endStages:
+        - name: disconnect temporary tailnet client
+          script: bash Scripts/cleanup_ci_tailscale.sh
+
+  web_trigger_deploy:
+    - name: fleet-guarded-serial-deploy
+      lock:
+        key: openwrt-fleet-cd
+        wait: false
+        expires: 3600
+      docker:
+        image: ubuntu:24.04
+      imports:
+        - https://cnb.cool/b2233/openwrt-ci-secrets/-/blob/main/firmware-cd.yml
+      env:
+        CNB_CD_MODE: deploy
+      stages:
+        - name: prepare cd dependencies
+          script: bash Scripts/cnb_prepare_env.sh cd
+        - name: decrypt verify preflight and serial sysupgrade
+          script: bash Scripts/cnb_cd_runner.sh
+      failStages:
+        - name: deploy-aborted-notice
+          script: |
+            echo "ERROR: 受控串行灰度升级已熔断中止，请勿跳过失败节点继续刷写后续设备！" >&2
+      endStages:
+        - name: disconnect temporary tailnet client
+          script: bash Scripts/cleanup_ci_tailscale.sh
+
+  tag_deploy.canary-cs07:
+    - name: canary-cs07-deploy
+      lock:
+        key: openwrt-fleet-cd
+        wait: false
+        expires: 3600
+      docker:
+        image: ubuntu:24.04
+      imports:
+        - https://cnb.cool/b2233/openwrt-ci-secrets/-/blob/main/firmware-cd.yml
+      env:
+        CNB_CD_MODE: deploy
+        TARGET: cs07-10
+      stages:
+        - name: prepare cd dependencies
+          script: bash Scripts/cnb_prepare_env.sh cd
+        - name: decrypt verify preflight and upgrade cs07-10
+          script: bash Scripts/cnb_cd_runner.sh
+      endStages:
+        - name: disconnect temporary tailnet client
+          script: bash Scripts/cleanup_ci_tailscale.sh
+
+  tag_deploy.fleet-serial-prod:
+    - name: fleet-serial-prod-deploy
+      lock:
+        key: openwrt-fleet-cd
+        wait: false
+        expires: 3600
+      docker:
+        image: ubuntu:24.04
+      imports:
+        - https://cnb.cool/b2233/openwrt-ci-secrets/-/blob/main/firmware-cd.yml
+      env:
+        CNB_CD_MODE: deploy
+        TARGET: all
+      stages:
+        - name: prepare cd dependencies
+          script: bash Scripts/cnb_prepare_env.sh cd
+        - name: decrypt verify preflight and serial upgrade fleet
+          script: bash Scripts/cnb_cd_runner.sh
+      endStages:
+        - name: disconnect temporary tailnet client
+          script: bash Scripts/cleanup_ci_tailscale.sh

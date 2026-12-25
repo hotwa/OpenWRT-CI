@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Idempotent dependency bootstrap for CNB ubuntu:24.04 pipeline containers.
+set -euo pipefail
+
+MODE="${1:-}"
+case "$MODE" in
+  smoke|sync|cd) ;;
+  *)
+    echo "Usage: $0 <smoke|sync|cd>" >&2
+    exit 2
+    ;;
+esac
+
+if [ "$(id -u)" -eq 0 ]; then
+  SUDO=""
+elif command -v sudo >/dev/null 2>&1; then
+  SUDO="sudo"
+else
+  SUDO=""
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+
+APT_UPDATED=0
+
+switch_to_tencent_mirror() {
+  local changed=0
+  if [ -f /etc/apt/sources.list.d/ubuntu.sources ] && grep -q 'archive\.ubuntu\.com\|security\.ubuntu\.com' /etc/apt/sources.list.d/ubuntu.sources; then
+    $SUDO cp -a /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu.sources.orig
+    $SUDO sed -i 's|http://archive.ubuntu.com/ubuntu|https://mirrors.cloud.tencent.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://mirrors.cloud.tencent.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+    changed=1
+  fi
+  if [ -f /etc/apt/sources.list ] && grep -q 'archive\.ubuntu\.com\|security\.ubuntu\.com' /etc/apt/sources.list; then
+    $SUDO cp -a /etc/apt/sources.list /tmp/sources.list.orig
+    $SUDO sed -i 's|http://archive.ubuntu.com/ubuntu|https://mirrors.cloud.tencent.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://mirrors.cloud.tencent.com/ubuntu|g' /etc/apt/sources.list
+    changed=1
+  fi
+  return $((1 - changed))
+}
+
+restore_official_mirror() {
+  if [ -f /tmp/ubuntu.sources.orig ]; then
+    $SUDO mv /tmp/ubuntu.sources.orig /etc/apt/sources.list.d/ubuntu.sources
+  fi
+  if [ -f /tmp/sources.list.orig ]; then
+    $SUDO mv /tmp/sources.list.orig /etc/apt/sources.list
+  fi
+}
+
+apt_update_once() {
+  if [ "$APT_UPDATED" -eq 1 ]; then
+    return 0
+  fi
+  if switch_to_tencent_mirror; then
+    if $SUDO apt-get update -qq; then
+      rm -f /tmp/ubuntu.sources.orig /tmp/sources.list.orig 2>/dev/null || true
+      APT_UPDATED=1
+      return 0
+    fi
+    echo "WARN: Tencent mirror apt-get update failed; falling back to official Ubuntu mirror" >&2
+    restore_official_mirror
+  fi
+  $SUDO apt-get update -qq
+  APT_UPDATED=1
+}
+
+install_apt_packages() {
+  local -a pkgs=("$@") missing=() pkg
+  for pkg in "${pkgs[@]}"; do
+    if ! dpkg -s "$pkg" >/dev/null 2>&1; then
+      missing+=("$pkg")
+    fi
+  done
+  if [ "${#missing[@]}" -eq 0 ]; then
+    return 0
+  fi
+  apt_update_once
+  $SUDO apt-get install -y -qq --no-install-recommends "${missing[@]}"
+}
+
+install_gh_cli() {
+  if command -v gh >/dev/null 2>&1; then
+    gh --version | head -n 1
+    return 0
+  fi
+  apt_update_once
+  if $SUDO apt-get install -y -qq --no-install-recommends gh >/dev/null 2>&1 && command -v gh >/dev/null 2>&1; then
+    gh --version | head -n 1
+    return 0
+  fi
+  local arch gh_ver tmp_dir url
+  arch="$(uname -m)"
+  case "$arch" in
+    x86_64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    *)
+      echo "ERROR: unsupported architecture for gh CLI: $arch" >&2
+      exit 1
+      ;;
+  esac
+  gh_ver="${GH_CLI_VERSION:-2.65.0}"
+  tmp_dir="$(mktemp -d)"
+  trap 'rm -rf "$tmp_dir"' RETURN
+  url="https://github.com/cli/cli/releases/download/v${gh_ver}/gh_${gh_ver}_linux_${arch}.tar.gz"
+  curl -fsSL --retry 3 --connect-timeout 20 --max-time 180 "$url" -o "$tmp_dir/gh.tar.gz"
+  tar -xzf "$tmp_dir/gh.tar.gz" -C "$tmp_dir"
+  $SUDO install -m 0755 "$tmp_dir/gh_${gh_ver}_linux_${arch}/bin/gh" /usr/local/bin/gh
+  gh --version | head -n 1
+}
+
+case "$MODE" in
+  smoke)
+    install_apt_packages \
+      bash ca-certificates coreutils curl dos2unix file findutils gawk git gzip \
+      iproute2 jq nodejs openssl procps python3 python3-yaml rsync shellcheck tar \
+      unzip util-linux xz-utils
+    ;;
+  sync)
+    install_apt_packages ca-certificates coreutils curl gawk git jq tar
+    install_gh_cli
+    ;;
+  cd)
+    install_apt_packages \
+      bash ca-certificates coreutils curl gawk git gzip jq \
+      netcat-openbsd openssh-client python3 rsync tar unzip
+    install_gh_cli
+    ;;
+esac
+
+echo "CNB environment prepared: mode=$MODE"

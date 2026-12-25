@@ -1,0 +1,29 @@
+# CNB tag deployment environments with mandatory human approval gates.
+# Both environments are strictly gated to owner/master roles and require manual
+# approval before a runner is allowed to touch any live router.
+environments:
+  - name: canary-cs07
+    description: 第 1 站金丝雀升级环境（仅限 cs07-10 / RE-CS-07 NOWIFI，必须人工审批放行）
+    permissions:
+      roles:
+        - owner
+        - master
+    require:
+      - approver:
+          title: 审批 cs07-10 金丝雀远程 sysupgrade -f 升级
+          roles:
+            - owner
+            - master
+
+  - name: fleet-serial-prod
+    description: 全车队严格串行灰度升级环境（cs07-10 -> ss01-12 -> cs02-11，任一节点失败立即熔断）
+    permissions:
+      roles:
+        - owner
+        - master
+    require:
+      - approver:
+          title: 审批全车队串行灰度远程 sysupgrade -f 升级（请确认金丝雀已稳定运行）
+          roles:
+            - owner
+            - master
