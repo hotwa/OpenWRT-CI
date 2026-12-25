@@ -334,7 +334,7 @@ download_artifact_archive() {
 	case "$gh_path" in
 		/usr/bin/gh|/usr/local/bin/gh) ;;
 		*)
-			download_artifact_archive "$artifact_id" "$archive" "$id"
+			gh api "repos/$REPOSITORY/actions/artifacts/$artifact_id/zip" > "$archive" || die "failed to download artifact for $id"
 			return 0
 			;;
 	esac
@@ -409,7 +409,7 @@ fetch_verify() {
 		[ "$artifact_count" = 1 ] || die "$id requires exactly one unexpired artifact for $config, found $artifact_count"
 		artifact_id="$(jq -r --arg config "$config" '.artifacts[] | select(.expired == false and (.name | contains($config))) | .id' <<<"$artifact_json")"
 		archive="$output_dir/$id.zip"
-		gh api "repos/$REPOSITORY/actions/artifacts/$artifact_id/zip" > "$archive" || die "failed to download artifact for $id"
+		download_artifact_archive "$artifact_id" "$archive" "$id"
 		[ -s "$archive" ] || die "downloaded artifact is empty for $id"
 		safe_artifact_members "$archive"
 		raw_dir="$output_dir/$id.raw"
@@ -429,21 +429,29 @@ quiesce_remote_for_upgrade() {
 	remote_exec "$ssh_config" "$fqdn" "MODE='$mode' sh -s" <<'REMOTE_EOF'
 set -eu
 state_file=/tmp/fw-cd-quiesced.state
+ctr_state=/tmp/fw-cd-containers.state
 touch "$state_file"
 
 stop_and_record() {
 	svc="$1"
-	if [ -x "/etc/init.d/$svc" ]; then
-		was_running=0
-		if "/etc/init.d/$svc" running >/dev/null 2>&1; then
-			was_running=1
+	if [ -x "/etc/init.d/$svc" ] && "/etc/init.d/$svc" running >/dev/null 2>&1; then
+		if ! grep -Fxq "$svc" "$state_file" 2>/dev/null; then
+			printf '%s\n' "$svc" >>"$state_file"
 		fi
-		if [ "$was_running" -eq 1 ]; then
-			"/etc/init.d/$svc" stop >/dev/null 2>&1 || true
-			if ! grep -Fxq "$svc" "$state_file" 2>/dev/null; then
-				printf '%s\n' "$svc" >> "$state_file"
-			fi
-		fi
+		"/etc/init.d/$svc" stop >/dev/null 2>&1 || true
+	fi
+}
+
+stop_running_containers() {
+	if command -v nerdctl >/dev/null 2>&1 && [ -S /run/containerd/containerd.sock ]; then
+		ns_list="$(nerdctl --address /run/containerd/containerd.sock --data-root /data/containerd/nerdctl namespace ls -q 2>/dev/null || printf 'default\n')"
+		[ -n "$ns_list" ] || ns_list="default"
+		for ns in $ns_list; do
+			for cid in $(nerdctl --address /run/containerd/containerd.sock --data-root /data/containerd/nerdctl -n "$ns" ps -q 2>/dev/null || true); do
+				printf '%s\t%s\n' "$ns" "$cid" >>"$ctr_state"
+				nerdctl --address /run/containerd/containerd.sock --data-root /data/containerd/nerdctl -n "$ns" stop -t 3 "$cid" >/dev/null 2>&1 || true
+			done
+		done
 	fi
 }
 
@@ -459,17 +467,23 @@ if [ "$MODE" = pre ]; then
 		done
 	fi
 	if [ "$board" = jdcloud,re-ss-01 ]; then
-		for svc in multica containerd-test nikki; do
+		stop_running_containers
+		for svc in multica openwrt-mcp samba4 containerd-test nikki; do
 			stop_and_record "$svc"
 		done
+		sync
+		echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true
+		sleep 1
+	else
+		sync
 	fi
-	sync
 elif [ "$MODE" = lowmem ]; then
-	for svc in multica containerd-test nikki; do
+	stop_running_containers
+	for svc in multica openwrt-mcp samba4 containerd-test nikki; do
 		stop_and_record "$svc"
 	done
 	sync
-	echo 1 >/proc/sys/vm/drop_caches 2>/dev/null || true
+	echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true
 	sleep 2
 else
 	echo "invalid quiesce mode: $MODE" >&2
@@ -482,13 +496,29 @@ restore_remote_quiesced_services() {
 	local ssh_config="$1" fqdn="$2"
 	remote_exec "$ssh_config" "$fqdn" 'sh -s' >/dev/null 2>&1 <<'REMOTE_EOF' || true
 state_file=/tmp/fw-cd-quiesced.state
-[ -f "$state_file" ] || exit 0
-for svc in nikki containerd-test multica gecoosac; do
-	if grep -Fxq "$svc" "$state_file" 2>/dev/null && [ -x "/etc/init.d/$svc" ]; then
-		"/etc/init.d/$svc" start >/dev/null 2>&1 || true
+ctr_state=/tmp/fw-cd-containers.state
+if [ -f "$state_file" ]; then
+	for svc in samba4 openwrt-mcp nikki containerd-test multica gecoosac; do
+		if grep -Fxq "$svc" "$state_file" 2>/dev/null && [ -x "/etc/init.d/$svc" ]; then
+			"/etc/init.d/$svc" start >/dev/null 2>&1 || true
+		fi
+	done
+	rm -f "$state_file"
+fi
+if [ -f "$ctr_state" ] && command -v nerdctl >/dev/null 2>&1; then
+	i=0
+	while [ "$i" -lt 5 ] && [ ! -S /run/containerd/containerd.sock ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	if [ -S /run/containerd/containerd.sock ]; then
+		while IFS="$(printf '\t')" read -r ns cid; do
+			[ -n "$ns" ] && [ -n "$cid" ] || continue
+			nerdctl --address /run/containerd/containerd.sock --data-root /data/containerd/nerdctl -n "$ns" start "$cid" >/dev/null 2>&1 || true
+		done <"$ctr_state"
 	fi
-done
-rm -f "$state_file"
+	rm -f "$ctr_state"
+fi
 REMOTE_EOF
 }
 
