@@ -18,11 +18,16 @@ on:
         required: false
         type: string
         default: ''
+      CPE5G_BUILD_RUN_ID:
+        description: 'Successful main-branch CPE-5G.yml run ID (used for cpe-5g-s13)'
+        required: false
+        type: string
+        default: ''
       TARGET:
-        description: 'Registered device or approved serial rollout (`all`: cs07-10 -> ss01-12 -> cs02-11)'
+        description: 'Registered device or approved serial rollout (`all`: cs07-10 -> ss01-12 -> cs02-11 -> cpe-5g-s13)'
         required: false
         type: choice
-        options: [none, all, cs07-10, ss01-12, cs02-11]
+        options: [none, all, cs07-10, ss01-12, cs02-11, cpe-5g-s13]
         default: none
       PREFLIGHT:
         description: 'Perform read-only Tailnet SSH preflight for the chosen target'
@@ -64,17 +69,21 @@ jobs:
           BUILD_RUN_ID: ${{ inputs.BUILD_RUN_ID }}
           CS07_BUILD_RUN_ID: ${{ inputs.CS07_BUILD_RUN_ID }}
           MESH_BUILD_RUN_ID: ${{ inputs.MESH_BUILD_RUN_ID }}
+          CPE5G_BUILD_RUN_ID: ${{ inputs.CPE5G_BUILD_RUN_ID }}
         run: |
           set -euo pipefail
           case "$TARGET" in
             all)
               cs07_id="${CS07_BUILD_RUN_ID:-$BUILD_RUN_ID}"
               mesh_id="${MESH_BUILD_RUN_ID:-$BUILD_RUN_ID}"
+              cpe5g_id="${CPE5G_BUILD_RUN_ID:-$BUILD_RUN_ID}"
               [ -n "$cs07_id" ] || { echo 'ERROR: CS07_BUILD_RUN_ID is required for TARGET=all' >&2; exit 1; }
               [ -n "$mesh_id" ] || { echo 'ERROR: MESH_BUILD_RUN_ID is required for TARGET=all' >&2; exit 1; }
+              [ -n "$cpe5g_id" ] || { echo 'ERROR: CPE5G_BUILD_RUN_ID is required for TARGET=all' >&2; exit 1; }
               bash Scripts/FirmwareFleetDeploy.sh validate-run --run-id "$cs07_id" --target cs07-10
               bash Scripts/FirmwareFleetDeploy.sh validate-run --run-id "$mesh_id" --target ss01-12
               bash Scripts/FirmwareFleetDeploy.sh validate-run --run-id "$mesh_id" --target cs02-11
+              bash Scripts/FirmwareFleetDeploy.sh validate-run --run-id "$cpe5g_id" --target cpe-5g-s13
               ;;
             cs07-*)
               run_id="${CS07_BUILD_RUN_ID:-$BUILD_RUN_ID}"
@@ -84,6 +93,11 @@ jobs:
             ss01-*|cs02-*)
               run_id="${MESH_BUILD_RUN_ID:-$BUILD_RUN_ID}"
               [ -n "$run_id" ] || { echo 'ERROR: MESH_BUILD_RUN_ID or BUILD_RUN_ID is required for mesh targets' >&2; exit 1; }
+              bash Scripts/FirmwareFleetDeploy.sh validate-run --run-id "$run_id" --target "$TARGET"
+              ;;
+            cpe-5g-s*)
+              run_id="${CPE5G_BUILD_RUN_ID:-$BUILD_RUN_ID}"
+              [ -n "$run_id" ] || { echo 'ERROR: CPE5G_BUILD_RUN_ID or BUILD_RUN_ID is required for cpe-5g targets' >&2; exit 1; }
               bash Scripts/FirmwareFleetDeploy.sh validate-run --run-id "$run_id" --target "$TARGET"
               ;;
             *)
@@ -204,6 +218,7 @@ jobs:
           BUILD_RUN_ID: ${{ inputs.BUILD_RUN_ID }}
           CS07_BUILD_RUN_ID: ${{ inputs.CS07_BUILD_RUN_ID }}
           MESH_BUILD_RUN_ID: ${{ inputs.MESH_BUILD_RUN_ID }}
+          CPE5G_BUILD_RUN_ID: ${{ inputs.CPE5G_BUILD_RUN_ID }}
         run: |
           set -euo pipefail
           run_arg="auto"

@@ -204,3 +204,29 @@ Hard rules:
   keys, or SSH private keys into GitHub Actions Secrets or firmware images.
   Keep only minimal recovery bootstrap inputs in encrypted CI artifacts; keep
   runtime state and private keys on `/data` plus local/private `age` backups.
+
+## CNB Tailscale Automated Fleet CD (Primary)
+
+**Dual-repo architecture**:
+- **CNB private control plane (`b2233/openwrt-ci`) — PRIMARY for CD & AI workflows**: NPC (`@owrt-maintainer`), knowledge base (`knowledge:update`), PR smoke tests, and **domestic Wuhan Headscale (`https://headscale.jmsu.top`, DERP 900) Tailscale CD push** (`Scripts/cnb_cd_runner.sh` + `Scripts/FirmwareFleetDeploy.sh`). Secrets live only in the CNB keystore (`b2233/openwrt-ci-secrets`).
+- **GitHub public execution plane (`hotwa/OpenWRT-CI`) — BUILD & DUAL-BACKUP**: Synced fast-forward from CNB `main`; executes heavy OpenWrt firmware compilation (`RE-CS-07-BUILD.yml`, `RE-Mesh-BUILD.yml`, `CPE-5G.yml`) with `WRT_ENCRYPT_ARTIFACT: true` (`*-private-encrypted`). `.github/workflows/FIRMWARE-FLEET-CD.yml` remains a manual backup path only.
+- Commit with `[skip-fw-build]` in the message when syncing CD/ops/docs changes from CNB that must not re-dispatch running firmware builds.
+
+**Do NOT default to manual download + manual SSH `sysupgrade -c/-f`** for ordinary upgrades of the 4 registered sites below. Use the CNB web triggers (`web_trigger_preflight` read-only first, then `web_trigger_deploy` with explicit user approval and `CONFIRM_FLASH=FLASH-APPROVED`, or `tag_deploy.canary-cs07` / `tag_deploy.fleet-serial-prod`):
+
+| Rollout Order | Registry ID | Model | Board | LAN Gateway | Tailscale MagicDNS | Build Workflow / Artifact Config | Special Notes |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 (Canary) | `cs07-10` | RE-CS-07 | `jdcloud,re-cs-07` | `192.168.10.1/24` | `cs07-10.hs.jmsu.top` | `RE-CS-07-BUILD.yml` / `IPQ60XX-RE-CS-07-NOWIFI` | NOWIFI canary, persistent `/data` |
+| 2 | `ss01-12` | RE-SS-01 | `jdcloud,re-ss-01` | `192.168.12.1/24` | `ss01-12.hs.jmsu.top` | `RE-Mesh-BUILD.yml` / `IPQ60XX-RE-SS-01` | ~800 MiB RAM; no heavy binaries; `/tmp` ceiling `576m` |
+| 3 | `cs02-11` | RE-CS-02 | `jdcloud,re-cs-02` | `192.168.11.1/24` | `cs02-11.hs.jmsu.top` | `RE-Mesh-BUILD.yml` / `IPQ60XX-RE-CS-02` | Main office gateway; stops `gecoosac` before backup; checks `picoclaw`/`acp-mcpd` |
+| 4 | `cpe-5g-s13` | RE-SS-01 (CPE-5G) | `jdcloud,re-ss-01` | `192.168.13.1/24` | `cpe-5g-s13.hs.jmsu.top` | `CPE-5G.yml` / `IPQ60XX-706-WIFI` | Wi-Fi + `mwan3` + `lucky` + `cpe5g-ipv6` + USB-ADB tether self-heal; ~800 MiB RAM |
+
+What the automated CD pipeline executes for every approved target (no manual steps):
+1. Ephemeral enrollment into Wuhan Headscale Tailnet with pinned `FIRMWARE_CD_KNOWN_HOSTS` (`StrictHostKeyChecking yes`).
+2. `aria2c` 16-stream download of GitHub `*-private-encrypted` artifact (SAS query redacted) -> `age` decryption -> strict `SHA256SUMS` + `metadata.json` (`workflow_commit`, `config`, `required_device`) validation.
+3. Read-only `preflight` (board, active LAN CIDR, Tailscale hostname, MagicDNS FQDN, persistent block-backed `/data`).
+4. Pre-upgrade quiesce (`gecoosac` on all devices if running; detached `nerdctl` containers + `multica`/`openwrt-mcp`/`samba4`/`containerd-test`/`nikki` + `drop_caches=3` on `jdcloud,re-ss-01`), `openwrt-upgrade-space check` (`du -xsk /etc`), verified `/data/backup/sysupgrade-pre-<old>-to-<new>.tar.gz` (`sysupgrade -b` + `gzip -t` + zero `/data/` entries), `sysupgrade -T`, SHA256 re-check of `/tmp/sysupgrade.img`.
+5. Detached background `nohup sh -c "sleep 2; exec sysupgrade -f '$backup_tar' '$verified_path'"` so Tailscale SSH disconnect never interrupts flashing.
+6. Post-boot acceptance (`boot_id` changed, `/etc/openwrt-ci/firmware-commit` matches, `/data` persistent, `tailscale0` IPv4/route, enabled core services + `cs02-11` `picoclaw`/`acp-mcpd` + `cpe-5g-s13` `lucky`/`mwan3`/`cpe6-route-audit-bootstrap`/`cpe5g-ipv6` phase, `/rom` init-script shadowing report) with immediate circuit breaker on any failure.
+
+Always still obtain explicit user approval before triggering `DEPLOY` / flashing any live router. Full setup and secret templates: `docs/cnb-cicd-setup.md` and `docs/firmware-fleet-cd.md`.

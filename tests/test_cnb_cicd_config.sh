@@ -86,6 +86,11 @@ for needle in (
 deploy_btn = [b for b in trigger["branch"][0]["buttons"] if b["event"] == "web_trigger_deploy"][0]
 assert deploy_btn["inputs"]["TARGET"]["default"] == "cs07-10"
 assert "FLASH-APPROVED" in deploy_btn["inputs"]["CONFIRM_FLASH"]["description"]
+for evt in ("web_trigger_preflight", "web_trigger_deploy"):
+    btn = [b for b in trigger["branch"][0]["buttons"] if b["event"] == evt][0]
+    opts = [o["value"] for o in btn["inputs"]["TARGET"]["options"]]
+    assert "cpe-5g-s13" in opts and "all" in opts, f"{evt} missing cpe-5g-s13 or all target"
+    assert "CPE5G_BUILD_RUN_ID" in btn["inputs"], f"{evt} missing CPE5G_BUILD_RUN_ID input"
 
 # 6. Tag deploy environments require explicit approver gates.
 env_names = [e["name"] for e in deploy["environments"]]
@@ -135,11 +140,16 @@ if (CNB_BUILD_EVENT=web_trigger_deploy CONFIRM_FLASH="" check_deploy_approval) >
 fi
 (CNB_BUILD_EVENT=web_trigger_deploy CONFIRM_FLASH="FLASH-APPROVED" check_deploy_approval) >/dev/null
 (CNB_BUILD_EVENT=tag_deploy.canary-cs07 check_deploy_approval) >/dev/null
-if (CS07_BUILD_RUN_ID="" MESH_BUILD_RUN_ID="" need_build_run_ids all) >/dev/null 2>&1; then
+if (CS07_BUILD_RUN_ID="" MESH_BUILD_RUN_ID="" CPE5G_BUILD_RUN_ID="" need_build_run_ids all) >/dev/null 2>&1; then
   echo "cnb_cd_runner accepted missing build run IDs" >&2
   exit 1
 fi
-(CS07_BUILD_RUN_ID=12345 MESH_BUILD_RUN_ID=67890 need_build_run_ids all) >/dev/null
+if (CS07_BUILD_RUN_ID=12345 MESH_BUILD_RUN_ID=67890 CPE5G_BUILD_RUN_ID="" need_build_run_ids all) >/dev/null 2>&1; then
+  echo "cnb_cd_runner accepted missing CPE5G_BUILD_RUN_ID for all" >&2
+  exit 1
+fi
+(CS07_BUILD_RUN_ID=12345 MESH_BUILD_RUN_ID=67890 CPE5G_BUILD_RUN_ID=54321 need_build_run_ids all) >/dev/null
+(CPE5G_BUILD_RUN_ID=54321 need_build_run_ids cpe-5g-s13) >/dev/null
 
 # Ensure no real-looking secret prefixes appear in newly added CNB configs/docs.
 for check_file in \

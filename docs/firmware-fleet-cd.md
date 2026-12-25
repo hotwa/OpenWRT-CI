@@ -34,6 +34,7 @@ Examples:
 | RE-CS-07 | `192.168.10.1` | `cs07-10` | `cs07-10.hs.jmsu.top` |
 | RE-CS-02 | `192.168.11.1` | `cs02-11` | `cs02-11.hs.jmsu.top` |
 | RE-SS-01 | `192.168.12.1` | `ss01-12` | `ss01-12.hs.jmsu.top` |
+| RE-SS-01 (CPE-5G) | `192.168.13.1` | `cpe-5g-s13` | `cpe-5g-s13.hs.jmsu.top` |
 
 The model is **not** inferred from the subnet. For example, either
 `cs07-13.hs.jmsu.top` or `ss01-13.hs.jmsu.top` is valid, but only after the
@@ -49,11 +50,15 @@ overlapping-LAN deployment error.
 Only these entries are approved initially. A deployment must use the exact
 board, advertised CIDR, and FQDN from this table.
 
-| ID | Model | Board name | LAN CIDR | MagicDNS |
-| --- | --- | --- | --- | --- |
-| `cs07-10` | RE-CS-07 | `jdcloud,re-cs-07` | `192.168.10.0/24` | `cs07-10.hs.jmsu.top` |
-| `cs02-11` | RE-CS-02 | `jdcloud,re-cs-02` | `192.168.11.0/24` | `cs02-11.hs.jmsu.top` |
-| `ss01-12` | RE-SS-01 | `jdcloud,re-ss-01` | `192.168.12.0/24` | `ss01-12.hs.jmsu.top` |
+| ID | Model | Board name | LAN CIDR | MagicDNS | Workflow / Config |
+| --- | --- | --- | --- | --- | --- |
+| `cs07-10` | RE-CS-07 | `jdcloud,re-cs-07` | `192.168.10.0/24` | `cs07-10.hs.jmsu.top` | `RE-CS-07-BUILD.yml` / `IPQ60XX-RE-CS-07-NOWIFI` |
+| `cs02-11` | RE-CS-02 | `jdcloud,re-cs-02` | `192.168.11.0/24` | `cs02-11.hs.jmsu.top` | `RE-Mesh-BUILD.yml` / `IPQ60XX-RE-CS-02` |
+| `ss01-12` | RE-SS-01 | `jdcloud,re-ss-01` | `192.168.12.0/24` | `ss01-12.hs.jmsu.top` | `RE-Mesh-BUILD.yml` / `IPQ60XX-RE-SS-01` |
+| `cpe-5g-s13` | RE-SS-01 | `jdcloud,re-ss-01` | `192.168.13.0/24` | `cpe-5g-s13.hs.jmsu.top` | `CPE-5G.yml` / `IPQ60XX-706-WIFI` |
+
+Approved canary-first serial rollout order for `TARGET=all`:
+`cs07-10` -> `ss01-12` -> `cs02-11` -> `cpe-5g-s13` (circuit breaker stops on the first failure).
 
 When adding a router, add a complete row first. The inventory validator must
 reject duplicate IDs, duplicate FQDNs, overlapping CIDRs, unknown boards, and
@@ -116,36 +121,30 @@ The requested maintenance window is local midnight, but GitHub Actions cron
 uses UTC. A timezone must be recorded explicitly before any schedule is
 enabled; until then, this policy does not authorize a cron trigger.
 
-## 5. Guarded CD gate
+## 5. Guarded CD gate (CNB primary + GitHub backup)
 
-`FIRMWARE-FLEET-CD.yml` is `workflow_dispatch` only. Its `DEPLOY` input is
-`false` by default; a real flash also enters the `firmware-cd` GitHub
-Environment. Configure that Environment with main-only deployment and a
-required reviewer before allowing it to hold the deployment secrets.
+Production CD push runs primarily from **CNB (`b2233/openwrt-ci`)** via
+`Scripts/cnb_cd_runner.sh` and `Scripts/FirmwareFleetDeploy.sh`, connecting to
+the domestic Wuhan Headscale relay (`https://headscale.jmsu.top`, DERP 900) for
+lower latency. See `docs/cnb-cicd-setup.md` for keystore and button setup.
 
-The manual `PREFLIGHT` route is read-only. It first requires a successful
-main-branch build run and then confirms the remote board, active LAN CIDR,
-local hostname preference, controller-assigned MagicDNS name, and a persistent
-block-backed `/data` mount for image staging. A legacy controller name or
-missing data mount therefore fails before any artifact is transferred. Per
-request, CD does not run the `openwrt-ci-health` service-health checks for WAN,
-Tailscale, Nikki, or agent runtime; operators must verify those separately if
-they need service-level acceptance.
+`.github/workflows/FIRMWARE-FLEET-CD.yml` remains available as a manual backup
+(`workflow_dispatch` only, `DEPLOY` defaults to `false`, gated by the
+`firmware-cd` Environment).
 
-When explicitly enabled after preflight, a run handles one device and is
-evidence-based. A future nightly orchestrator must dispatch devices in the
-approved order rather than trying to combine artifacts from separate build
-workflows:
+Both controllers share `Scripts/FirmwareFleetDeploy.sh`:
 
 ```text
-candidate build
-  -> artifact metadata + SHA256SUMS validation
+candidate build (*-private-encrypted)
+  -> aria2c/curl download -> age decryption -> SHA256SUMS + metadata.json validation
   -> resolve registry MagicDNS through the Tailnet
   -> verify board, active LAN CIDR, MagicDNS identity, and persistent /data
-  -> resumable SSH transfer
-  -> remote SHA256 + sysupgrade -T
-  -> sysupgrade -c
-  -> new boot ID + firmware commit marker + identity recheck
+  -> resumable SSH transfer + openwrt-upgrade-space check (du -xsk /etc; RE-SS-01 /tmp=576m)
+  -> quiesce gecoosac (+ heavy userland/containers on RE-SS-01)
+  -> verified /data/backup/sysupgrade-pre-*.tar.gz (sysupgrade -b + gzip -t + no /data/)
+  -> remote SHA256 + sysupgrade -T + /tmp/sysupgrade.img SHA256 recheck
+  -> detached nohup sysupgrade -f <backup> /tmp/sysupgrade.img
+  -> new boot ID + firmware commit marker + identity recheck + post-boot business health table
 ```
 
 Every build artifact also carries `workflow_commit`, which identifies the
@@ -158,9 +157,9 @@ treated as the requested candidate.
 
 The RE-SS-01 sysupgrade image is about 447 MiB, close to that 1 GiB device's
 default `/tmp` tmpfs limit. Every firmware therefore includes a small startup
-hook, but it raises the tmpfs limit to 512 MiB **only** on board
-`jdcloud,re-ss-01`; tmpfs allocates RAM on demand, so this is a ceiling rather
-than 512 MiB reserved at boot. Before calling `sysupgrade`, the CD helper runs
+hook, but it raises the tmpfs limit to 576 MiB **only** on board
+`jdcloud,re-ss-01` (covering both `ss01-12` and `cpe-5g-s13`); tmpfs allocates
+RAM on demand, so this is a ceiling rather than 576 MiB reserved at boot. Before calling `sysupgrade`, the CD helper runs
 `openwrt-upgrade-space check` against the image staged under `/data`. It
 requires enough current `/tmp` space for the image plus a 48 MiB reserve and at
 least 64 MiB of available RAM plus free zram, then requires `sysupgrade -T` to
@@ -181,7 +180,7 @@ Today there is no `schedule` trigger and no automatic deployment.
 
 Tailscale identity state is stored at `/data/tailscale/tailscaled.state`, not
 `/etc/tailscale/tailscaled.state`. Normal sysupgrade preserves `/data` because
-the deployment uses `sysupgrade -c`, while a clean `-n` upgrade or factory
+the deployment uses verified `sysupgrade -b` + `sysupgrade -f`, while a clean `-n` upgrade or factory
 operation may discard configuration or repartition storage. Never infer that
 factory installation preserved the old identity: confirm `/data` and its
 state file before and after that operation, or explicitly back up the state

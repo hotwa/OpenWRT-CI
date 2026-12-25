@@ -4,6 +4,18 @@
 三站 DHCP 租约上报与 `*.pi.jmsu.top` 私有 DNS 的固件集成说明：
 [docs/pi-dhcp-sync.md](docs/pi-dhcp-sync.md)。
 
+## 四站自动化 CI/CD 升级（CNB 主控推送 + GitHub 双备份编译）
+
+本仓库已实现 **CNB 私有仓主控（NPC + 知识库 + 国内武汉 Headscale Tailscale CD 自动推送）⇄ GitHub 公开仓编译与双备份镜像（`WRT_ENCRYPT_ARTIFACT: true`）** 闭环。无需再人工下载固件并手动 SSH `sysupgrade -c/-f`：
+
+- 已纳入自动 CD 车队的 4 台设备（严格按金丝雀到主力顺序串行，任一失败立即熔断）：
+  1. `cs07-10`（RE-CS-07，`192.168.10.1`，`RE-CS-07-BUILD.yml` / `IPQ60XX-RE-CS-07-NOWIFI`）
+  2. `ss01-12`（RE-SS-01，`192.168.12.1`，`RE-Mesh-BUILD.yml` / `IPQ60XX-RE-SS-01`）
+  3. `cs02-11`（RE-CS-02，`192.168.11.1`，`RE-Mesh-BUILD.yml` / `IPQ60XX-RE-CS-02`）
+  4. `cpe-5g-s13`（RE-SS-01 CPE-5G，`192.168.13.1`，`CPE-5G.yml` / `IPQ60XX-706-WIFI`）
+- 流程：CNB `main` 推送自动快进同步至 GitHub → 按变更目标触发加密产物编译 → CNB 触发 **「车队只读预检 PREFLIGHT」** → 人工确认后触发 **「受控串行灰度升级 DEPLOY」**（输入 `FLASH-APPROVED`），自动完成 `aria2c` 拉取、`age` 解密、`SHA256SUMS`/`metadata.json` 校验、`openwrt-upgrade-space` 门禁、`sysupgrade -b` 备份、脱离 SSH 的 `sysupgrade -f` 无损升级与重启后业务健康验收。
+- 详细配置与密钥仓库模板见 [docs/cnb-cicd-setup.md](docs/cnb-cicd-setup.md) 与 [docs/firmware-fleet-cd.md](docs/firmware-fleet-cd.md)；Agent 协作约束见 [AGENTS.md](AGENTS.md)。
+
 官方版：
 https://github.com/immortalwrt/immortalwrt.git
 

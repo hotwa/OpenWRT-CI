@@ -13,12 +13,12 @@ branch:
         inputs:
           TARGET:
             name: 预检目标
-            description: 选择单台设备或全车队（严格按 cs07-10 -> ss01-12 -> cs02-11 顺序）
+            description: 选择单台设备或全车队（严格按 cs07-10 -> ss01-12 -> cs02-11 -> cpe-5g-s13 顺序）
             type: select
             required: true
             default: all
             options:
-              - name: 全车队 (cs07-10 -> ss01-12 -> cs02-11)
+              - name: 全车队 (cs07-10 -> ss01-12 -> cs02-11 -> cpe-5g-s13)
                 value: all
               - name: cs07-10 (RE-CS-07 NOWIFI 金丝雀)
                 value: cs07-10
@@ -26,6 +26,8 @@ branch:
                 value: ss01-12
               - name: cs02-11 (RE-CS-02 办公室主力)
                 value: cs02-11
+              - name: cpe-5g-s13 (RE-SS-01 CPE-5G WIFI)
+                value: cpe-5g-s13
           CS07_BUILD_RUN_ID:
             name: RE-CS-07 Build Run ID（可选）
             description: 填写 GitHub RE-CS-07-BUILD.yml 成功运行 ID；留空则仅执行 SSH 只读预检
@@ -38,9 +40,15 @@ branch:
             type: input
             required: false
             default: ""
+          CPE5G_BUILD_RUN_ID:
+            name: CPE-5G Build Run ID（可选）
+            description: 填写 GitHub CPE-5G.yml 成功运行 ID；留空则仅执行 SSH 只读预检
+            type: input
+            required: false
+            default: ""
 
       - name: 受控串行灰度升级 DEPLOY
-        description: 解密校验 GitHub 加密固件产物后，通过 Tailscale MagicDNS 执行 sysupgrade -b/-f 无损保留配置升级。全车队严格按 cs07-10 -> ss01-12 -> cs02-11 串行，任一失败立即熔断。
+        description: 解密校验 GitHub 加密固件产物后，通过 Tailscale MagicDNS 执行 sysupgrade -b/-f 无损保留配置升级。全车队严格按 cs07-10 -> ss01-12 -> cs02-11 -> cpe-5g-s13 串行，任一失败立即熔断。
         event: web_trigger_deploy
         groupName: OpenWrt Fleet CD
         permissions:
@@ -61,7 +69,9 @@ branch:
                 value: ss01-12
               - name: cs02-11 (第 3 站 RE-CS-02 主力网关)
                 value: cs02-11
-              - name: 全车队串行 (cs07-10 -> ss01-12 -> cs02-11)
+              - name: cpe-5g-s13 (第 4 站 RE-SS-01 CPE-5G WIFI)
+                value: cpe-5g-s13
+              - name: 全车队串行 (cs07-10 -> ss01-12 -> cs02-11 -> cpe-5g-s13)
                 value: all
           CS07_BUILD_RUN_ID:
             name: RE-CS-07 Build Run ID
@@ -72,6 +82,12 @@ branch:
           MESH_BUILD_RUN_ID:
             name: RE-Mesh Build Run ID
             description: 目标包含 ss01-12 或 cs02-11 时必填（来自 GitHub RE-Mesh-BUILD.yml 绿灯运行）
+            type: input
+            required: false
+            default: ""
+          CPE5G_BUILD_RUN_ID:
+            name: CPE-5G Build Run ID
+            description: 目标包含 cpe-5g-s13 时必填（来自 GitHub CPE-5G.yml 绿灯运行）
             type: input
             required: false
             default: ""

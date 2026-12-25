@@ -44,7 +44,7 @@ bash "$SCRIPT" validate-inventory --inventory "$INVENTORY" >/dev/null
 
 # Verify approved canary-first serial rollout order for `all`.
 ROLLOUT_ORDER="$(records_for_target "$INVENTORY" all | jq -r '.id' | paste -sd ',' -)"
-[ "$ROLLOUT_ORDER" = "cs07-10,ss01-12,cs02-11" ] || {
+[ "$ROLLOUT_ORDER" = "cs07-10,ss01-12,cs02-11,cpe-5g-s13" ] || {
 	echo "unexpected rollout order for all: $ROLLOUT_ORDER" >&2
 	exit 1
 }
@@ -75,6 +75,19 @@ if bash -c 'set -euo pipefail; . "$1"; validate_run_payload "$2" cs02-11 >/dev/n
 	echo "source build validator accepted a malformed SHA" >&2
 	exit 1
 fi
+CPE5G_RUN_JSON="$(jq -n --argjson run "$GOOD_RUN_JSON" '$run | .path = ".github/workflows/CPE-5G.yml@refs/heads/main"')"
+[ "$(validate_run_payload "$CPE5G_RUN_JSON" cpe-5g-s13)" = "$SOURCE_SHA" ] || {
+	echo "source build validator rejected CPE-5G.yml for cpe-5g-s13" >&2
+	exit 1
+}
+if bash -c 'set -euo pipefail; . "$1"; validate_run_payload "$2" cpe-5g-s13 >/dev/null' _ "$SCRIPT" "$GOOD_RUN_JSON" >/dev/null 2>&1; then
+	echo "source build validator accepted RE-Mesh-BUILD.yml for cpe-5g-s13" >&2
+	exit 1
+fi
+[ "$(CPE5G_BUILD_RUN_ID=51765770036 resolve_run_id_for_target cpe-5g-s13 auto)" = "51765770036" ] || {
+	echo "resolve_run_id_for_target did not resolve CPE5G_BUILD_RUN_ID" >&2
+	exit 1
+}
 grep -A8 '^      DEPLOY:' "$CD_WORKFLOW" | grep -Fq 'default: false'
 if grep -Eq '^[[:space:]]*schedule:' "$CD_WORKFLOW"; then
 	echo "fleet CD must remain unscheduled until explicitly approved" >&2
@@ -99,6 +112,12 @@ fi
 jq '(.devices[] | select(.id == "ss01-12").lan_cidr) = "192.168.11.0/24"' "$INVENTORY" > "$WORK_DIR/overlap.json"
 if bash "$SCRIPT" validate-inventory --inventory "$WORK_DIR/overlap.json" >/dev/null 2>&1; then
 	echo "fleet validator accepted an overlapping LAN CIDR" >&2
+	exit 1
+fi
+
+jq '(.devices[] | select(.id == "ss01-12").artifact_config) = "IPQ60XX-706-WIFI"' "$INVENTORY" > "$WORK_DIR/bad-cpe-cfg.json"
+if bash "$SCRIPT" validate-inventory --inventory "$WORK_DIR/bad-cpe-cfg.json" >/dev/null 2>&1; then
+	echo "fleet validator accepted IPQ60XX-706-WIFI on non-cpe-5g target" >&2
 	exit 1
 fi
 
@@ -440,11 +459,12 @@ remote_exec() {
 		cs07-10.hs.jmsu.top) printf 'jdcloud,re-cs-07\t192.168.10.1\t24\tcs07-10\tcs07-10.hs.jmsu.top\n' ;;
 		ss01-12.hs.jmsu.top) printf 'jdcloud,re-ss-01\t192.168.12.1\t24\tss01-12\tss01-12.hs.jmsu.top\n' ;;
 		cs02-11.hs.jmsu.top) printf 'jdcloud,re-cs-02\t192.168.11.1\t24\tcs02-11\tcs02-11.hs.jmsu.top\n' ;;
+		cpe-5g-s13.hs.jmsu.top) printf 'jdcloud,re-ss-01\t192.168.13.1\t24\tcpe-5g-s13\tcpe-5g-s13.hs.jmsu.top\n' ;;
 	esac
 }
 preflight "$INVENTORY" all "$WORK_DIR/ssh-cfg-dummy" >/dev/null
 PF_ORDER="$(paste -sd ',' "$PF_ALL_LOG")"
-[ "$PF_ORDER" = "cs07-10.hs.jmsu.top,ss01-12.hs.jmsu.top,cs02-11.hs.jmsu.top" ] || {
+[ "$PF_ORDER" = "cs07-10.hs.jmsu.top,ss01-12.hs.jmsu.top,cs02-11.hs.jmsu.top,cpe-5g-s13.hs.jmsu.top" ] || {
 	echo "preflight all did not visit every device in order: $PF_ORDER" >&2
 	exit 1
 }

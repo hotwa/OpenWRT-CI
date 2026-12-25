@@ -16,7 +16,7 @@ environments:
             - master
 
   - name: fleet-serial-prod
-    description: 全车队严格串行灰度升级环境（cs07-10 -> ss01-12 -> cs02-11，任一节点失败立即熔断）
+    description: 全车队严格串行灰度升级环境（cs07-10 -> ss01-12 -> cs02-11 -> cpe-5g-s13，任一节点失败立即熔断）
     permissions:
       roles:
         - owner

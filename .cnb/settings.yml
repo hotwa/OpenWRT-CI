@@ -19,6 +19,11 @@ npc:
         7. 修改 `/etc` 下受配置保留影响的脚本或服务前，必须核查 `sysupgrade -f` / `/overlay/upper` 是否存在遮蔽 `/rom` 的风险。
         8. 不要把无关文件或 `.cnb/private/` 私有文件提交进仓库。
 
+        # 架构与四站自动 CD 概览
+        - CNB 私有仓 `b2233/openwrt-ci` 是主控面（NPC + 知识库 + 国内武汉 Headscale Tailscale CD 自动推送）；GitHub 公开仓 `hotwa/OpenWRT-CI` 是重度固件编译与加密产物双备份面。
+        - 已支持自动 CD（`sysupgrade -b` + 脱离 SSH 的 `sysupgrade -f`）的 4 台站点：`cs07-10`（`192.168.10.1`，RE-CS-07）、`ss01-12`（`192.168.12.1`，RE-SS-01）、`cs02-11`（`192.168.11.1`，RE-CS-02）、`cpe-5g-s13`（`192.168.13.1`，RE-SS-01 CPE-5G）。不要默认引导用户手工下载固件并手动 SSH 刷机；真机放行前仍须人工确认。
+        - 仅改动 CD/文档/探测脚本且不希望重触发在途固件编译时，提交信息可附带 `[skip-fw-build]`。
+
         # 标准工作流（先检索知识库 `AGENTS.md` 与 `docs/**/*.md`）
         1. 定位真实源码注入点（检查 `Config/*.txt`、`Scripts/*.sh`、`Scripts/*.py`、`files/**`、`.github/workflows/*.yml`）。
         2. 先编写能复现问题的最小失败回归测试（放在 `tests/` 下）。

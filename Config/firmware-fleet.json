@@ -31,6 +31,17 @@
       "magicdns": "ss01-12.hs.jmsu.top",
       "artifact_config": "IPQ60XX-RE-SS-01",
       "artifact_device": "jdcloud_re-ss-01"
+    },
+    {
+      "id": "cpe-5g-s13",
+      "model": "RE-SS-01",
+      "model_short": "ss01",
+      "board": "jdcloud,re-ss-01",
+      "lan_cidr": "192.168.13.0/24",
+      "magicdns": "cpe-5g-s13.hs.jmsu.top",
+      "artifact_config": "IPQ60XX-706-WIFI",
+      "artifact_device": "jdcloud_re-ss-01",
+      "workflow": "CPE-5G.yml"
     }
   ]
 }

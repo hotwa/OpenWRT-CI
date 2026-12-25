@@ -28,7 +28,7 @@ need_command() {
 }
 
 valid_target_id() {
-	[[ "$1" =~ ^[a-z0-9]+-[0-9]{1,3}$ ]]
+	[[ "$1" =~ ^([a-z0-9]+-[0-9]{1,3}|cpe-5g-s[0-9]{1,3})$ ]]
 }
 
 valid_fqdn() {
@@ -71,10 +71,17 @@ validate_inventory() {
 		[[ "$cidr" =~ ^192\.168\.([0-9]{1,3})\.0/24$ ]] || die "invalid /24 LAN CIDR for $id: $cidr"
 		third="${BASH_REMATCH[1]}"
 		(( third <= 255 )) || die "LAN third octet is invalid for $id"
-		[ "$id" = "$short-$third" ] || die "device id must equal model-short plus LAN third octet: $id"
+		if [ "$id" != "$short-$third" ]; then
+			if ! { [ "$id" = "cpe-5g-s$third" ] && [ "$board" = "jdcloud,re-ss-01" ] && [ "$config" = "IPQ60XX-706-WIFI" ]; }; then
+				die "device id must equal model-short plus LAN third octet (or approved cpe-5g-s<octet>): $id"
+			fi
+		fi
 		valid_fqdn "$fqdn" || die "invalid MagicDNS name for $id: $fqdn"
 		[ "$fqdn" = "$id.$suffix" ] || die "MagicDNS name does not match id for $id"
-		[[ "$config" =~ ^IPQ60XX-RE-(CS-07-NOWIFI|CS-02|SS-01)$ ]] || die "invalid artifact config for $id"
+		[[ "$config" =~ ^IPQ60XX-(RE-(CS-07-NOWIFI|CS-02|SS-01)|706-WIFI)$ ]] || die "invalid artifact config for $id"
+		if [ "$config" = "IPQ60XX-706-WIFI" ] && ! [[ "$id" =~ ^cpe-5g-s[0-9]{1,3}$ ]]; then
+			die "IPQ60XX-706-WIFI is reserved for cpe-5g-s* targets: $id"
+		fi
 		[[ "$device" =~ ^jdcloud_re-(cs-07|cs-02|ss-01)$ ]] || die "invalid artifact device for $id"
 		[ -z "${seen_ids[$id]:-}" ] || die "duplicate device id: $id"
 		[ -z "${seen_fqdns[$fqdn]:-}" ] || die "duplicate MagicDNS name: $fqdn"
@@ -90,12 +97,12 @@ validate_inventory() {
 
 records_for_target() {
 	local inventory="$1" target="$2" count item rec
-	local -a preferred_order=(cs07-10 ss01-12 cs02-11) requested_ids=()
+	local -a preferred_order=(cs07-10 ss01-12 cs02-11 cpe-5g-s13) requested_ids=()
 	local -A emitted=() seen_req=()
 
 	validate_inventory "$inventory" >/dev/null
 	if [ "$target" = all ]; then
-		# Enforce approved canary-first serial rollout order: cs07-10 -> ss01-12 -> cs02-11.
+		# Enforce approved canary-first serial rollout order: cs07-10 -> ss01-12 -> cs02-11 -> cpe-5g-s13.
 		for item in "${preferred_order[@]}"; do
 			count="$(jq --arg id "$item" '[.devices[] | select(.id == $id)] | length' "$inventory")"
 			if [ "$count" = 1 ]; then
@@ -138,6 +145,7 @@ validate_run_payload() {
 	case "$target" in
 		cs07-[0-9]*) expected_workflow='RE-CS-07-BUILD.yml' ;;
 		cs02-[0-9]*|ss01-[0-9]*) expected_workflow='RE-Mesh-BUILD.yml' ;;
+		cpe-5g-s[0-9]*) expected_workflow='CPE-5G.yml' ;;
 		*) die "source build target is not a registered firmware family: $target" ;;
 	esac
 	conclusion="$(jq -r '.conclusion // empty' <<<"$run_json")"
@@ -167,6 +175,13 @@ resolve_run_id_for_target() {
 		ss01-[0-9]*|cs02-[0-9]*)
 			if [ -n "${MESH_BUILD_RUN_ID:-}" ]; then
 				resolved="$MESH_BUILD_RUN_ID"
+			elif [ "$default_run_id" != auto ]; then
+				resolved="$default_run_id"
+			fi
+			;;
+		cpe-5g-s[0-9]*)
+			if [ -n "${CPE5G_BUILD_RUN_ID:-}" ]; then
+				resolved="$CPE5G_BUILD_RUN_ID"
 			elif [ "$default_run_id" != auto ]; then
 				resolved="$default_run_id"
 			fi
@@ -560,10 +575,11 @@ REMOTE_EOF
 }
 
 verify_post_boot_business_health() {
-	local record="$1" ssh_config="$2" board fqdn
+	local record="$1" ssh_config="$2" id board fqdn
+	id="$(jq -r '.id' <<<"$record")"
 	board="$(jq -r '.board' <<<"$record")"
 	fqdn="$(jq -r '.magicdns' <<<"$record")"
-	remote_exec "$ssh_config" "$fqdn" "EXPECTED_BOARD='$board' sh -s" <<'REMOTE_EOF'
+	remote_exec "$ssh_config" "$fqdn" "EXPECTED_BOARD='$board' TARGET_ID='$id' sh -s" <<'REMOTE_EOF'
 set -eu
 data_state="$(sed -n 's/^state=//p' /var/run/data-runtime.status 2>/dev/null | head -n 1)"
 [ "$data_state" = persistent ] || { echo "data_runtime=$data_state"; exit 1; }
@@ -621,13 +637,31 @@ elif [ "$EXPECTED_BOARD" = jdcloud,re-ss-01 ]; then
 	fi
 fi
 
+case "${TARGET_ID:-}" in
+	cpe-5g-s*)
+		for svc in lucky mwan3 cpe6-route-audit-bootstrap; do
+			if [ -x "/etc/init.d/$svc" ] && "/etc/init.d/$svc" enabled >/dev/null 2>&1; then
+				if "/etc/init.d/$svc" running >/dev/null 2>&1; then
+					ok_services="${ok_services:+${ok_services},}${svc}"
+				else
+					not_running="${not_running:+${not_running},}${svc}"
+				fi
+			fi
+		done
+		if [ -r /var/run/cpe5g-ipv6/status.json ]; then
+			cpe_phase="$(jsonfilter -i /var/run/cpe5g-ipv6/status.json -e '@.phase' 2>/dev/null || true)"
+			[ -n "$cpe_phase" ] && ok_services="${ok_services:+${ok_services},}cpe5g-ipv6(${cpe_phase})"
+		fi
+		;;
+esac
+
 if [ -n "$not_running" ]; then
 	echo "services_not_running=${not_running}"
 	exit 1
 fi
 
 shadowed=""
-for svc in nikki openwrt-mcp containerd-test picoclaw acp-mcpd; do
+for svc in nikki openwrt-mcp containerd-test picoclaw acp-mcpd lucky mwan3; do
 	if [ -f "/etc/init.d/$svc" ] && [ -f "/rom/etc/init.d/$svc" ]; then
 		if ! cmp -s "/etc/init.d/$svc" "/rom/etc/init.d/$svc"; then
 			shadowed="${shadowed:+${shadowed},}${svc}"

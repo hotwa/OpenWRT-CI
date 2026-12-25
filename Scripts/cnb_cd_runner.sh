@@ -15,15 +15,16 @@ die() {
 }
 
 need_build_run_ids() {
-  local target="$1" need_cs07=0 need_mesh=0 item
+  local target="$1" need_cs07=0 need_mesh=0 need_cpe5g=0 item
   case "$target" in
-    all) need_cs07=1; need_mesh=1 ;;
+    all) need_cs07=1; need_mesh=1; need_cpe5g=1 ;;
     *)
       IFS=',' read -r -a _items <<<"$target"
       for item in "${_items[@]}"; do
         case "$item" in
           cs07-[0-9]*) need_cs07=1 ;;
           ss01-[0-9]*|cs02-[0-9]*) need_mesh=1 ;;
+          cpe-5g-s[0-9]*) need_cpe5g=1 ;;
           *) die "unregistered target: $item" ;;
         esac
       done
@@ -34,6 +35,9 @@ need_build_run_ids() {
   fi
   if [ "$need_mesh" -eq 1 ]; then
     [[ "${MESH_BUILD_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] || die "MESH_BUILD_RUN_ID is required for target $target"
+  fi
+  if [ "$need_cpe5g" -eq 1 ]; then
+    [[ "${CPE5G_BUILD_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] || die "CPE5G_BUILD_RUN_ID is required for target $target"
   fi
 }
 
