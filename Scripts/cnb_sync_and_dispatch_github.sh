@@ -1,23 +1,27 @@
 #!/usr/bin/env bash
-# Sync clean CNB main to GitHub hotwa/OpenWRT-CI and dispatch only affected firmware builds.
-# Uses a temporary GIT_ASKPASS helper so GITHUB_SYNC_PAT never enters URLs or error logs.
+# Fast-forward clean CNB main commits to public GitHub hotwa/OpenWRT-CI and
+# selectively dispatch heavy firmware build workflows only for affected targets.
+# Security invariants:
+#   - Never print GITHUB_SYNC_PAT or embed tokens in remote URLs or logs.
+#   - Refuse push if unencrypted secrets or forbidden config patterns appear.
 set -euo pipefail
 
-GITHUB_REPO="${GITHUB_REPOSITORY:-hotwa/OpenWRT-CI}"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+GITHUB_REPO="${GITHUB_REPO:-hotwa/OpenWRT-CI}"
 GITHUB_REMOTE_URL="https://github.com/${GITHUB_REPO}.git"
 BASE_REF="${CNB_BEFORE_SHA:-}"
 HEAD_REF="${CNB_COMMIT:-HEAD}"
-FORCE_DISPATCH="${FORCE_DISPATCH_BUILDS:-false}"
-
-die() {
-  echo "ERROR: cnb-sync: $*" >&2
-  exit 1
-}
+FORCE_DISPATCH="${FORCE_FIRMWARE_BUILD_DISPATCH:-false}"
 
 scan_repo_safety() {
-  local private_files hits
-  private_files="$(git ls-files -- '.cnb/private/*' '.cnb/private/**' || true)"
-  [ -z "$private_files" ] || die "refusing to sync private CNB files to public GitHub repo"
+  local hits
+  # Block any tracked CNB keystore / private credential files from reaching public GitHub.
+  if git ls-files | grep -E '(^|/)(openwrt-ci-secrets|\.env(\..+)?|id_ed25519|.*_ed25519|.*\.agekey)$' >/dev/null; then
+    echo "ERROR: cnb-sync: tracked private credential file detected; aborting public GitHub sync" >&2
+    exit 1
+  fi
 
   local hs_prefix="hskey-auth-"
   local age_prefix="AGE-SECRET-KEY-"
@@ -51,7 +55,7 @@ classify_changed_files() {
       .cnb.yml|.cnb/*|docs/*|README.md|AGENTS.md|.gitignore|.gitattributes)
         continue
         ;;
-      Scripts/cnb_*.sh|tests/test_cnb_cicd_config.sh|Scripts/FirmwareFleetDeploy.sh|tests/test_firmware_fleet_deploy.sh|tests/test_ci_workflow_boundaries.sh|.github/workflows/FIRMWARE-FLEET-CD.yml)
+      Scripts/cnb_*.sh|Scripts/FirmwareFleetDeploy.sh|Scripts/fleet_resource_probe.sh|Scripts/probe_re_*.sh|Scripts/fleet_acceptance_check.sh|tests/*|.github/workflows/FIRMWARE-FLEET-CD.yml)
         continue
         ;;
       Config/IPQ60XX-RE-CS-07-NOWIFI.txt|.github/workflows/RE-CS-07-BUILD.yml)

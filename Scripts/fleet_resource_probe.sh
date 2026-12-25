@@ -7,7 +7,7 @@ DEVICE="${FLEET_DEVICE:-unknown}"
 INTERVAL_SECS="${PROBE_INTERVAL_SECS:-1}"
 MCP_URL="${OPENWRT_MCP_URL:-http://127.0.0.1:8730/mcp}"
 MCP_TOKEN_FILE="${OPENWRT_MCP_TOKEN_FILE:-}"
-RUN_PI_TASK=0
+PROC_DIR="${FLEET_PROC_DIR:-/proc}"
 OUT_FILE=""
 
 usage() {
@@ -43,15 +43,36 @@ case "$MCP_URL" in
 	*) echo "fleet_resource_probe: refusing non-loopback MCP URL: $MCP_URL" >&2; exit 2 ;;
 esac
 
+sanitize_uint() {
+	printf '%s\n' "${1:-0}" | LC_ALL=C tr -d '\000-\011\013-\037\177' | awk '
+		match($0, /[0-9]+/) { print substr($0, RSTART, RLENGTH); found=1; exit }
+		END { if (!found) print "0" }
+	'
+}
+
+sanitize_int() {
+	printf '%s\n' "${1:-0}" | LC_ALL=C tr -d '\000-\011\013-\037\177' | awk '
+		match($0, /-?[0-9]+/) { print substr($0, RSTART, RLENGTH); found=1; exit }
+		END { if (!found) print "0" }
+	'
+}
+
+sanitize_json_str() {
+	printf '%s' "${1:-}" \
+		| LC_ALL=C tr '\011\012\015' '   ' \
+		| LC_ALL=C tr -d '\000-\037\177' \
+		| sed 's/\\/\\\\/g; s/"/\\"/g; s/  */ /g; s/^ //; s/ $//'
+}
+
 read_rss_kb_by_pattern() {
-	local pat="$1"
-	local total=0
-	local count=0
-	local pid rss
+	pat="$1"
+	total=0
+	count=0
 	for pid in $(ps 2>/dev/null | grep -E "$pat" | grep -v grep | awk '{print $1}'); do
-		if [ -r "/proc/$pid/status" ]; then
-			rss="$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null || echo 0)"
-			[ -n "$rss" ] || rss=0
+		pid_clean="$(sanitize_uint "$pid")"
+		if [ "$pid_clean" != "0" ] && [ -r "$PROC_DIR/$pid_clean/status" ]; then
+			raw_rss="$(LC_ALL=C tr -d '\000' < "$PROC_DIR/$pid_clean/status" 2>/dev/null | awk '/^VmRSS:/ {print $2; exit}' || true)"
+			rss="$(sanitize_uint "$raw_rss")"
 			total=$((total + rss))
 			count=$((count + 1))
 		fi
@@ -60,27 +81,50 @@ read_rss_kb_by_pattern() {
 }
 
 mem_available_kb() {
-	awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0
+	if [ -r "$PROC_DIR/meminfo" ]; then
+		raw_mem="$(LC_ALL=C tr -d '\000' < "$PROC_DIR/meminfo" 2>/dev/null | awk '/^MemAvailable:/ {print $2; exit}' || true)"
+		sanitize_uint "$raw_mem"
+	else
+		printf '0'
+	fi
 }
 
 proc_count() {
-	find /proc -maxdepth 1 -type d -name '[0-9]*' 2>/dev/null | wc -l | tr -d ' '
+	raw_procs="$(find "$PROC_DIR" -maxdepth 1 -type d -name '[0-9]*' 2>/dev/null | wc -l || true)"
+	sanitize_uint "$raw_procs"
 }
 
 oom_count() {
 	if command -v logread >/dev/null 2>&1; then
-		logread 2>/dev/null | grep -ciE 'out of memory|oom-killer|killed process' || echo 0
+		raw_oom="$(logread 2>/dev/null | grep -ciE 'out of memory|oom-killer|killed process' || true)"
+		sanitize_uint "$raw_oom"
 	else
-		echo "0"
+		printf '0'
 	fi
 }
 
 load_avg() {
-	awk '{print $1" "$2" "$3}' /proc/loadavg 2>/dev/null || echo "0 0 0"
+	raw_load=""
+	if [ -r "$PROC_DIR/loadavg" ]; then
+		raw_load="$(LC_ALL=C tr -d '\000' < "$PROC_DIR/loadavg" 2>/dev/null | awk 'NR==1 && NF>=3 {printf "%s %s %s", $1, $2, $3; exit}' || true)"
+	fi
+	clean_load="$(sanitize_json_str "$raw_load")"
+	if [ -n "$clean_load" ]; then
+		printf '%s' "$clean_load"
+	else
+		printf '0 0 0'
+	fi
 }
 
 net_bytes_total() {
-	awk -F'[: ]+' 'NR>2 && $2 != "lo" {rx+=$3; tx+=$11} END {printf "%d:%d", rx, tx}' /proc/net/dev 2>/dev/null || echo "0:0"
+	if [ -r "$PROC_DIR/net/dev" ]; then
+		raw_net="$(LC_ALL=C tr -d '\000' < "$PROC_DIR/net/dev" 2>/dev/null | awk -F'[: ]+' 'NR>2 && $2 != "lo" {rx+=$3; tx+=$11} END {printf "%.0f:%.0f", rx+0, tx+0}' || true)"
+		rx_clean="$(sanitize_uint "${raw_net%%:*}")"
+		tx_clean="$(sanitize_uint "${raw_net#*:}")"
+		printf '%s:%s' "$rx_clean" "$tx_clean"
+	else
+		printf '0:0'
+	fi
 }
 
 emit() {
@@ -99,7 +143,7 @@ pi_idle="$(read_rss_kb_by_pattern 'pi-coding-agent|/usr/sbin/multica-pi-cli|(^|/
 multica_stat="$(read_rss_kb_by_pattern 'multica')"
 pico_idle="$(read_rss_kb_by_pattern 'picoclaw gateway')"
 
-mcp_peak_rss="${mcp_idle#*:}"
+mcp_peak_rss="$(sanitize_uint "${mcp_idle#*:}")"
 mcp_probe_status="skipped_no_token"
 
 if [ -n "$MCP_TOKEN_FILE" ]; then
@@ -114,7 +158,7 @@ if [ -n "$MCP_TOKEN_FILE" ]; then
 		c_pid=$!
 		while kill -0 "$c_pid" 2>/dev/null; do
 			cur="$(read_rss_kb_by_pattern 'openwrt-mcp.*serve')"
-			cur_rss="${cur#*:}"
+			cur_rss="$(sanitize_uint "${cur#*:}")"
 			[ "$cur_rss" -gt "$mcp_peak_rss" ] && mcp_peak_rss="$cur_rss"
 			sleep 0.1 2>/dev/null || sleep 1
 		done
@@ -130,20 +174,37 @@ fi
 
 sleep "$INTERVAL_SECS" 2>/dev/null || true
 net_after="$(net_bytes_total)"
-mem_avail="$(mem_available_kb)"
-procs="$(proc_count)"
-ooms="$(oom_count)"
+mem_avail="$(sanitize_uint "$(mem_available_kb)")"
+procs="$(sanitize_uint "$(proc_count)")"
+ooms="$(sanitize_uint "$(oom_count)")"
 load="$(load_avg)"
 pi_after="$(read_rss_kb_by_pattern 'pi-coding-agent|/usr/sbin/multica-pi-cli|(^|/)pi( |$)')"
 
-rx_b="${net_before%%:*}"; tx_b="${net_before#*:}"
-rx_a="${net_after%%:*}"; tx_a="${net_after#*:}"
-rx_delta=$((rx_a - rx_b))
-tx_delta=$((tx_a - tx_b))
+rx_b="$(sanitize_uint "${net_before%%:*}")"; tx_b="$(sanitize_uint "${net_before#*:}")"
+rx_a="$(sanitize_uint "${net_after%%:*}")"; tx_a="$(sanitize_uint "${net_after#*:}")"
+rx_delta="$(sanitize_int "$((rx_a - rx_b))")"
+tx_delta="$(sanitize_int "$((tx_a - tx_b))")"
+
+device_json="$(sanitize_json_str "$DEVICE")"
+ts_raw="$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || printf 'unknown')"
+ts_json="$(sanitize_json_str "$ts_raw")"
+[ -n "$ts_json" ] || ts_json="unknown"
+mcp_status_json="$(sanitize_json_str "$mcp_probe_status")"
+
+mcp_idle_cnt="$(sanitize_uint "${mcp_idle%%:*}")"
+mcp_idle_rss="$(sanitize_uint "${mcp_idle#*:}")"
+pi_idle_cnt="$(sanitize_uint "${pi_idle%%:*}")"
+pi_idle_rss="$(sanitize_uint "${pi_idle#*:}")"
+pi_post_cnt="$(sanitize_uint "${pi_after%%:*}")"
+pi_post_rss="$(sanitize_uint "${pi_after#*:}")"
+multica_cnt="$(sanitize_uint "${multica_stat%%:*}")"
+multica_rss="$(sanitize_uint "${multica_stat#*:}")"
+pico_cnt="$(sanitize_uint "${pico_idle%%:*}")"
+pico_rss="$(sanitize_uint "${pico_idle#*:}")"
 
 emit "{"
-emit "  \"device\": \"$DEVICE\","
-emit "  \"timestamp\": \"$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo unknown)\","
+emit "  \"device\": \"$device_json\","
+emit "  \"timestamp\": \"$ts_json\","
 emit "  \"read_only\": true,"
 emit "  \"mem_available_kb\": $mem_avail,"
 emit "  \"load_avg\": \"$load\","
@@ -151,19 +212,19 @@ emit "  \"process_count\": $procs,"
 emit "  \"oom_events\": $ooms,"
 emit "  \"net_rx_delta_bytes\": $rx_delta,"
 emit "  \"net_tx_delta_bytes\": $tx_delta,"
-emit "  \"openwrt_mcp_idle_count\": ${mcp_idle%%:*},"
-emit "  \"openwrt_mcp_idle_rss_kb\": ${mcp_idle#*:},"
+emit "  \"openwrt_mcp_idle_count\": $mcp_idle_cnt,"
+emit "  \"openwrt_mcp_idle_rss_kb\": $mcp_idle_rss,"
 emit "  \"openwrt_mcp_peak_rss_kb\": $mcp_peak_rss,"
-emit "  \"openwrt_mcp_probe_status\": \"$mcp_probe_status\","
-emit "  \"pi_idle_count\": ${pi_idle%%:*},"
-emit "  \"pi_idle_rss_kb\": ${pi_idle#*:},"
-emit "  \"pi_post_count\": ${pi_after%%:*},"
-emit "  \"pi_post_rss_kb\": ${pi_after#*:},"
-emit "  \"multica_count\": ${multica_stat%%:*},"
-emit "  \"multica_rss_kb\": ${multica_stat#*:},"
-emit "  \"picoclaw_count\": ${pico_idle%%:*},"
-emit "  \"picoclaw_rss_kb\": ${pico_idle#*:}"
-if [ "$DEVICE" = "re-ss-01" ]; then
+emit "  \"openwrt_mcp_probe_status\": \"$mcp_status_json\","
+emit "  \"pi_idle_count\": $pi_idle_cnt,"
+emit "  \"pi_idle_rss_kb\": $pi_idle_rss,"
+emit "  \"pi_post_count\": $pi_post_cnt,"
+emit "  \"pi_post_rss_kb\": $pi_post_rss,"
+emit "  \"multica_count\": $multica_cnt,"
+emit "  \"multica_rss_kb\": $multica_rss,"
+emit "  \"picoclaw_count\": $pico_cnt,"
+emit "  \"picoclaw_rss_kb\": $pico_rss"
+if [ "$device_json" = "re-ss-01" ]; then
 	emit "  ,\"ress01_note\": \"Verify on-demand Pi launch, single-task concurrency (max_concurrent_tasks=1), and RSS release post-task\""
 fi
 emit "}"

@@ -99,9 +99,9 @@ PYEOF
 # Test cnb_sync_and_dispatch_github.sh change classification (offline).
 # shellcheck source=/dev/null
 . "$ROOT_DIR/Scripts/cnb_sync_and_dispatch_github.sh"
-classify_changed_files $'docs/cnb-cicd-setup.md\n.cnb.yml\nAGENTS.md\n.github/workflows/FIRMWARE-FLEET-CD.yml'
+classify_changed_files $'docs/cnb-cicd-setup.md\n.cnb.yml\nAGENTS.md\n.github/workflows/FIRMWARE-FLEET-CD.yml\nScripts/fleet_resource_probe.sh\ntests/test_fleet_resource_probe.sh'
 [ "$DISPATCH_CS07" = 0 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 0 ] || {
-  echo "docs/CNB-only commit must not dispatch firmware builds" >&2
+  echo "docs/CNB/ops-probe-only commit must not dispatch firmware builds" >&2
   exit 1
 }
 classify_changed_files 'Config/IPQ60XX-RE-CS-07-NOWIFI.txt'
