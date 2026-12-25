@@ -483,7 +483,7 @@ if [ "$MODE" = pre ]; then
 	fi
 	if [ "$board" = jdcloud,re-ss-01 ]; then
 		stop_running_containers
-		for svc in multica openwrt-mcp samba4 containerd-test nikki; do
+		for svc in multica openwrt-mcp samba4 containerd-test nikki cpe5g-lucky-origin cpe6-route-audit-bootstrap edge-guard-cellular-keepalive cpe-esa-origin lucky haproxy; do
 			stop_and_record "$svc"
 		done
 		sync
@@ -494,7 +494,7 @@ if [ "$MODE" = pre ]; then
 	fi
 elif [ "$MODE" = lowmem ]; then
 	stop_running_containers
-	for svc in multica openwrt-mcp samba4 containerd-test nikki; do
+	for svc in multica openwrt-mcp samba4 containerd-test nikki cpe5g-lucky-origin cpe6-route-audit-bootstrap edge-guard-cellular-keepalive cpe-esa-origin lucky haproxy; do
 		stop_and_record "$svc"
 	done
 	sync
@@ -513,7 +513,7 @@ restore_remote_quiesced_services() {
 state_file=/tmp/fw-cd-quiesced.state
 ctr_state=/tmp/fw-cd-containers.state
 if [ -f "$state_file" ]; then
-	for svc in samba4 openwrt-mcp nikki containerd-test multica gecoosac; do
+	for svc in samba4 openwrt-mcp nikki containerd-test multica gecoosac haproxy lucky cpe-esa-origin cpe5g-lucky-origin cpe6-route-audit-bootstrap edge-guard-cellular-keepalive; do
 		if grep -Fxq "$svc" "$state_file" 2>/dev/null && [ -x "/etc/init.d/$svc" ]; then
 			"/etc/init.d/$svc" start >/dev/null 2>&1 || true
 		fi
@@ -639,7 +639,7 @@ fi
 
 case "${TARGET_ID:-}" in
 	cpe-5g-s*)
-		for svc in lucky mwan3 cpe6-route-audit-bootstrap; do
+		for svc in lucky mwan3 haproxy cpe5g-lucky-origin cpe6-route-audit-bootstrap edge-guard-cellular-keepalive; do
 			if [ -x "/etc/init.d/$svc" ] && "/etc/init.d/$svc" enabled >/dev/null 2>&1; then
 				if "/etc/init.d/$svc" running >/dev/null 2>&1; then
 					ok_services="${ok_services:+${ok_services},}${svc}"
