@@ -104,28 +104,49 @@ PYEOF
 # Test cnb_sync_and_dispatch_github.sh change classification (offline).
 # shellcheck source=/dev/null
 . "$ROOT_DIR/Scripts/cnb_sync_and_dispatch_github.sh"
-classify_changed_files $'docs/cnb-cicd-setup.md\n.cnb.yml\nAGENTS.md\n.github/workflows/FIRMWARE-FLEET-CD.yml\nScripts/fleet_resource_probe.sh\ntests/test_fleet_resource_probe.sh\nScripts/ConfigureCpeIpv6.sh\nScripts/cpe5g-ipv6/usb-tether-heal.mjs'
-[ "$DISPATCH_CS07" = 0 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 0 ] || {
-  echo "docs/CNB/ops-probe-only commit must not dispatch firmware builds" >&2
+classify_changed_files $'docs/cnb-cicd-setup.md\n.cnb.yml\nAGENTS.md\n.github/workflows/FIRMWARE-FLEET-CD.yml\nScripts/fleet_resource_probe.sh\nScripts/github_notify_cnb_cd.sh\ndocker/fleet-cd/Dockerfile\ntests/test_fleet_resource_probe.sh'
+[ "$DISPATCH_CS07" = 0 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 0 ] && [ "$DISPATCH_CPE5G" = 0 ] || {
+  echo "docs/CNB/CD/ops-probe-only commit must not dispatch firmware builds" >&2
+  exit 1
+}
+classify_changed_files $'Scripts/cpe5g-ipv6/usb-tether-heal.mjs\nScripts/ConfigureCpeIpv6.sh'
+[ "$DISPATCH_CS07" = 0 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 0 ] && [ "$DISPATCH_CPE5G" = 1 ] || {
+  echo "CPE-5G-only change must dispatch only cpe5g" >&2
+  exit 1
+}
+classify_changed_files 'Config/IPQ60XX-706-WIFI.txt'
+[ "$DISPATCH_CS07" = 0 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 0 ] && [ "$DISPATCH_CPE5G" = 1 ] || {
+  echo "CPE-5G config change must dispatch only cpe5g" >&2
+  exit 1
+}
+classify_changed_files '.github/workflows/CPE-5G.yml'
+[ "$DISPATCH_CS07" = 0 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 0 ] && [ "$DISPATCH_CPE5G" = 1 ] || {
+  echo "CPE-5G workflow change must dispatch only cpe5g" >&2
   exit 1
 }
 classify_changed_files 'Config/IPQ60XX-RE-CS-07-NOWIFI.txt'
-[ "$DISPATCH_CS07" = 1 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 0 ] || {
+[ "$DISPATCH_CS07" = 1 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 0 ] && [ "$DISPATCH_CPE5G" = 0 ] || {
   echo "CS-07 config change must dispatch only cs07" >&2
   exit 1
 }
 classify_changed_files 'Config/IPQ60XX-RE-CS-02.txt'
-[ "$DISPATCH_CS07" = 0 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 1 ] || {
+[ "$DISPATCH_CS07" = 0 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 1 ] && [ "$DISPATCH_CPE5G" = 0 ] || {
   echo "CS-02 config change must dispatch only cs02" >&2
   exit 1
 }
 classify_changed_files 'Config/GENERAL.txt'
-[ "$DISPATCH_CS07" = 1 ] && [ "$DISPATCH_SS01" = 1 ] && [ "$DISPATCH_CS02" = 1 ] || {
+[ "$DISPATCH_CS07" = 1 ] && [ "$DISPATCH_SS01" = 1 ] && [ "$DISPATCH_CS02" = 1 ] && [ "$DISPATCH_CPE5G" = 0 ] || {
   echo "GENERAL.txt change must dispatch all 3 targets" >&2
   exit 1
 }
-SKIP_FIRMWARE_BUILD_DISPATCH=true classify_changed_files 'files/usr/sbin/openwrt-upgrade-space'
-[ "$DISPATCH_CS07" = 0 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 0 ] || {
+FORCE_FIRMWARE_BUILD_DISPATCH=true FORCE_DISPATCH=true classify_changed_files 'docs/cnb-cicd-setup.md'
+[ "$DISPATCH_CS07" = 1 ] && [ "$DISPATCH_SS01" = 1 ] && [ "$DISPATCH_CS02" = 1 ] && [ "$DISPATCH_CPE5G" = 1 ] || {
+  echo "FORCE_DISPATCH must dispatch all 4 targets including cpe5g" >&2
+  exit 1
+}
+FORCE_DISPATCH=false
+SKIP_FIRMWARE_BUILD_DISPATCH=true classify_changed_files $'files/usr/sbin/openwrt-upgrade-space\nScripts/ConfigureCpeIpv6.sh'
+[ "$DISPATCH_CS07" = 0 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 0 ] && [ "$DISPATCH_CPE5G" = 0 ] || {
   echo "SKIP_FIRMWARE_BUILD_DISPATCH must suppress redundant firmware builds" >&2
   exit 1
 }

@@ -566,12 +566,23 @@ if grep -Eq '^/?data/' "$list_file"; then
 	echo "backup archive unexpectedly contains /data entries" >&2
 	exit 1
 fi
-ls -1t /data/backup/sysupgrade-pre-*.tar.gz 2>/dev/null | awk 'NR > 10' | while IFS= read -r old_bak; do
+ls -1t /data/backup/sysupgrade-pre-*.tar.gz 2>/dev/null | awk 'NR > 5' | while IFS= read -r old_bak; do
 	[ -n "$old_bak" ] && rm -f "$old_bak"
 done
 sync
 REMOTE_EOF
 	printf '%s' "$backup_tar"
+}
+
+prune_remote_data_hygiene() {
+	local ssh_config="$1" fqdn="$2"
+	remote_exec "$ssh_config" "$fqdn" 'sh -s' <<'REMOTE_EOF'
+set -eu
+find /data -mindepth 1 -maxdepth 1 -type d \( -name 'upgrade-*' -o -name 'cpe-upgrade-*' \) -mtime +7 -exec rm -rf {} + 2>/dev/null || true
+ls -1t /data/backup/sysupgrade-pre-*.tar.gz 2>/dev/null | awk 'NR > 5' | while IFS= read -r old_bak; do
+	[ -n "$old_bak" ] && rm -f "$old_bak"
+done
+REMOTE_EOF
 }
 
 verify_post_boot_business_health() {
@@ -786,6 +797,7 @@ upgrade_record() {
 					remote_exec "$ssh_config" "$fqdn" "rm -f '$remote_path' '$guard_remote'" >/dev/null 2>&1 || true
 					emit_acceptance_summary "$id" "$board" "$boot_before" "$boot_after" "$boot_commit" "$health_tsv"
 					echo "post-boot acceptance passed: $id"
+					prune_remote_data_hygiene "$ssh_config" "$fqdn" >/dev/null 2>&1 || true
 					return 0
 				else
 					last_health_detail="$health_tsv"

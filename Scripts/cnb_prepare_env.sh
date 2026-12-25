@@ -202,9 +202,20 @@ case "$MODE" in
     install_gh_cli
     ;;
   cd)
-    install_apt_packages \
-      aria2 bash ca-certificates coreutils curl gawk git gzip iproute2 jq \
-      netcat-openbsd openssh-client python3 rsync tar unzip
+    cd_missing=0
+    for cmd in curl jq aria2c unzip rsync ssh nc tailscale tailscaled iptables; do
+      if ! command -v "$cmd" >/dev/null 2>&1; then
+        cd_missing=1
+        break
+      fi
+    done
+    if [ "$cd_missing" -eq 0 ]; then
+      echo "CD dependencies already pre-installed (fast path)."
+    else
+      install_apt_packages \
+        aria2 bash ca-certificates coreutils curl gawk git gzip iproute2 jq \
+        netcat-openbsd openssh-client python3 rsync tar unzip
+    fi
     install_gh_cli
     ;;
 esac

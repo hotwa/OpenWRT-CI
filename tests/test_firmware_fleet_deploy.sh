@@ -427,6 +427,39 @@ grep -Fq "sysupgrade -f '/data/backup/sysupgrade-pre-aaaaaaaaaaaa-to-0123456789a
 grep -Fq 'picoclaw,acp-mcpd' "$SUMMARY_OUT"
 grep -Fq 'rom=clean' "$SUMMARY_OUT"
 
+# Verify backup retention is lowered to 5 and post-boot /data hygiene runs only
+# after post-boot acceptance passes without touching protected /data directories.
+grep -Fq "awk 'NR > 5'" "$SCRIPT"
+if grep -Fq "awk 'NR > 10'" "$SCRIPT"; then
+	echo "backup retention still uses NR > 10 instead of NR > 5" >&2
+	exit 1
+fi
+[ "$(grep -Fc "awk 'NR > 5'" "$SCRIPT")" -eq 2 ] || {
+	echo "expected NR > 5 retention in both backup creation and post-boot hygiene" >&2
+	exit 1
+}
+accept_line="$(grep -nF 'echo "post-boot acceptance passed: $id"' "$SCRIPT" | cut -d: -f1)"
+hygiene_call_line="$(grep -nF 'prune_remote_data_hygiene "$ssh_config" "$fqdn"' "$SCRIPT" | cut -d: -f1)"
+[ -n "$accept_line" ] && [ -n "$hygiene_call_line" ] && [ "$accept_line" -lt "$hygiene_call_line" ] || {
+	echo "prune_remote_data_hygiene must run after post-boot acceptance passes" >&2
+	exit 1
+}
+hygiene_body="$(sed -n '/^prune_remote_data_hygiene() {/,/^}/p' "$SCRIPT")"
+printf '%s\n' "$hygiene_body" | grep -Fq "find /data -mindepth 1 -maxdepth 1 -type d \\( -name 'upgrade-*' -o -name 'cpe-upgrade-*' \\) -mtime +7 -exec rm -rf {} +"
+for protected in agent-runtime containerd tailscale opt uv multica compose lucky gecoosac cpe5g pi opencode commandcode cache; do
+	if printf '%s\n' "$hygiene_body" | grep -Eq "(/data/${protected}|\b${protected}\b)"; then
+		echo "prune_remote_data_hygiene must not reference protected /data/${protected}" >&2
+		exit 1
+	fi
+done
+# Verify post-boot hygiene executed after FLASH_DETACHED in the mock run log.
+flash_log_line="$(grep -nF 'FLASH_DETACHED' "$LOG_FILE" | head -n 1 | cut -d: -f1)"
+hygiene_log_line="$(grep -nF "find /data -mindepth 1 -maxdepth 1 -type d" "$LOG_FILE" | head -n 1 | cut -d: -f1)"
+[ -n "$flash_log_line" ] && [ -n "$hygiene_log_line" ] && [ "$flash_log_line" -lt "$hygiene_log_line" ] || {
+	echo "prune_remote_data_hygiene did not run after post-boot acceptance in mock upgrade" >&2
+	exit 1
+}
+
 # 2b. Post-boot business health failure must abort (circuit breaker) and never advance to next device.
 MOCK_LOWMEM_ONCE=0
 MOCK_BOOTED=0

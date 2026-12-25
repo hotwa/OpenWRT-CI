@@ -153,3 +153,24 @@ jobs:
       JOB_TIMEOUT_MINUTES: 360
       WG_SITE_ROLE: client
       WG_SITE_U2R_ENABLE: '0'
+
+  notify_cnb_cd:
+    needs: [re_ss_01, re_cs_02]
+    if: success() && github.ref == 'refs/heads/main' && needs.re_ss_01.result == 'success' && needs.re_cs_02.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Trigger CNB unified CD
+        env:
+          CNB_API_TOKEN: ${{ secrets.CNB_API_TOKEN }}
+          CNB_AUTO_CD_POLICY: ${{ vars.CNB_AUTO_CD_POLICY || 'canary' }}
+          BUILD_FAMILY: mesh
+          BUILD_RUN_ID: ${{ github.run_id }}
+          BUILD_HEAD_SHA: ${{ github.sha }}
+        run: bash Scripts/github_notify_cnb_cd.sh

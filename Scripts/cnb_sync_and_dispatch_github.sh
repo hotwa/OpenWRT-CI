@@ -40,11 +40,13 @@ classify_changed_files() {
   DISPATCH_CS07=0
   DISPATCH_SS01=0
   DISPATCH_CS02=0
+  DISPATCH_CPE5G=0
 
   if [ "$FORCE_DISPATCH" = true ]; then
     DISPATCH_CS07=1
     DISPATCH_SS01=1
     DISPATCH_CS02=1
+    DISPATCH_CPE5G=1
     return 0
   fi
   if [ "${SKIP_FIRMWARE_BUILD_DISPATCH:-false}" = true ]; then
@@ -58,8 +60,11 @@ classify_changed_files() {
       .cnb.yml|.cnb/*|docs/*|README.md|AGENTS.md|.gitignore|.gitattributes)
         continue
         ;;
-      Scripts/cnb_*.sh|Scripts/FirmwareFleetDeploy.sh|Scripts/fleet_resource_probe.sh|Scripts/probe_re_*.sh|Scripts/fleet_acceptance_check.sh|Scripts/ConfigureCpe*.sh|Scripts/cpe5g*|Scripts/fetch_cpe_api_image.py|Scripts/patch_mwan3_nft_compat.py|tests/*|.github/workflows/FIRMWARE-FLEET-CD.yml|.github/workflows/CPE-5G.yml)
+      Scripts/cnb_*.sh|Scripts/FirmwareFleetDeploy.sh|Scripts/github_notify_cnb_cd.sh|Scripts/fleet_resource_probe.sh|Scripts/probe_re_*.sh|Scripts/fleet_acceptance_check.sh|docker/fleet-cd/*|tests/*|.github/workflows/FIRMWARE-FLEET-CD.yml)
         continue
+        ;;
+      Scripts/ConfigureCpe*.sh|Scripts/cpe5g*|Scripts/fetch_cpe_api_image.py|Scripts/patch_mwan3_nft_compat.py|Config/IPQ60XX-706-WIFI.txt|.github/workflows/CPE-5G.yml)
+        DISPATCH_CPE5G=1
         ;;
       Config/IPQ60XX-RE-CS-07-NOWIFI.txt|.github/workflows/RE-CS-07-BUILD.yml)
         DISPATCH_CS07=1
@@ -120,7 +125,7 @@ EOF
     SKIP_FIRMWARE_BUILD_DISPATCH=true
   fi
   classify_changed_files "$changed_files"
-  echo "Dispatch plan: cs07=${DISPATCH_CS07} ss01=${DISPATCH_SS01} cs02=${DISPATCH_CS02}"
+  echo "Dispatch plan: cs07=${DISPATCH_CS07} ss01=${DISPATCH_SS01} cs02=${DISPATCH_CS02} cpe5g=${DISPATCH_CPE5G}"
 
   export GH_TOKEN="$GITHUB_SYNC_PAT"
   if [ "$DISPATCH_CS07" -eq 1 ]; then
@@ -136,7 +141,13 @@ EOF
   elif [ "$DISPATCH_CS02" -eq 1 ]; then
     echo "Dispatching RE-Mesh-BUILD.yml (BUILD_TARGET=re-cs-02)..."
     gh workflow run RE-Mesh-BUILD.yml --repo "$GITHUB_REPO" --ref main -f BUILD_TARGET=re-cs-02
-  else
+  fi
+  if [ "$DISPATCH_CPE5G" -eq 1 ]; then
+    echo "Dispatching CPE-5G.yml..."
+    gh workflow run CPE-5G.yml --repo "$GITHUB_REPO" --ref main \
+      -f BUILD_BASELINE_A=false -f WAN_PROTOCOL=pppoe -f TEST=false -f DEBUG_SSH=false
+  fi
+  if [ "$DISPATCH_CS07" -eq 0 ] && [ "$DISPATCH_SS01" -eq 0 ] && [ "$DISPATCH_CS02" -eq 0 ] && [ "$DISPATCH_CPE5G" -eq 0 ]; then
     echo "No firmware build workflow triggered for this commit."
   fi
 }

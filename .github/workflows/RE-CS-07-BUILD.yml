@@ -71,3 +71,24 @@ jobs:
       CI_NAME: RE-CS-07-BUILD
       RUNNER_LABELS: '["ubuntu-24.04"]'
       JOB_TIMEOUT_MINUTES: 360
+
+  notify_cnb_cd:
+    needs: build
+    if: success() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Trigger CNB unified CD
+        env:
+          CNB_API_TOKEN: ${{ secrets.CNB_API_TOKEN }}
+          CNB_AUTO_CD_POLICY: ${{ vars.CNB_AUTO_CD_POLICY || 'canary' }}
+          BUILD_FAMILY: cs07
+          BUILD_RUN_ID: ${{ github.run_id }}
+          BUILD_HEAD_SHA: ${{ github.sha }}
+        run: bash Scripts/github_notify_cnb_cd.sh

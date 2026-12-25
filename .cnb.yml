@@ -160,3 +160,64 @@ main:
       endStages:
         - name: disconnect temporary tailnet client
           script: bash Scripts/cleanup_ci_tailscale.sh
+
+  api_trigger_cd_preflight:
+    - name: fleet-readonly-preflight-api
+      lock:
+        key: openwrt-fleet-cd
+        wait: false
+        expires: 3600
+      docker:
+        image: ubuntu:24.04
+      imports:
+        - https://cnb.cool/b2233/openwrt-ci-secrets/-/blob/main/firmware-cd.yml
+      env:
+        CNB_CD_MODE: preflight
+      stages:
+        - name: prepare cd dependencies
+          script: bash Scripts/cnb_prepare_env.sh cd
+        - name: run readonly tailnet preflight and optional artifact verify
+          timeout: 45m
+          script: bash Scripts/cnb_cd_runner.sh
+      endStages:
+        - name: disconnect temporary tailnet client
+          script: bash Scripts/cleanup_ci_tailscale.sh
+
+  api_trigger_cd_deploy:
+    - name: fleet-guarded-serial-deploy-api
+      lock:
+        key: openwrt-fleet-cd
+        wait: false
+        expires: 3600
+      docker:
+        image: ubuntu:24.04
+      imports:
+        - https://cnb.cool/b2233/openwrt-ci-secrets/-/blob/main/firmware-cd.yml
+      env:
+        CNB_CD_MODE: deploy
+      stages:
+        - name: prepare cd dependencies
+          script: bash Scripts/cnb_prepare_env.sh cd
+        - name: decrypt verify preflight and serial sysupgrade
+          timeout: 45m
+          script: bash Scripts/cnb_cd_runner.sh
+      failStages:
+        - name: deploy-aborted-notice
+          script: |
+            echo "ERROR: 受控串行灰度升级已熔断中止，请勿跳过失败节点继续刷写后续设备！" >&2
+      endStages:
+        - name: disconnect temporary tailnet client
+          script: bash Scripts/cleanup_ci_tailscale.sh
+
+  api_trigger_build_cd_image:
+    - name: build-and-push-fleet-cd-image
+      services:
+        - docker
+      stages:
+        - name: build and push fleet-cd image
+          script: |
+            if [ -n "${CNB_TOKEN:-}" ] && [ -n "${CNB_DOCKER_REGISTRY:-}" ]; then
+              printf '%s\n' "$CNB_TOKEN" | docker login -u "${CNB_TOKEN_USER_NAME:-cnb}" --password-stdin "$CNB_DOCKER_REGISTRY"
+            fi
+            docker build -f docker/fleet-cd/Dockerfile -t docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1 .
+            docker push docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1
