@@ -74,11 +74,12 @@ main:
         wait: false
         expires: 3600
       docker:
-        image: ubuntu:24.04
+        image: docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1
       imports:
         - https://cnb.cool/b2233/openwrt-ci-secrets/-/blob/main/firmware-cd.yml
       env:
         CNB_CD_MODE: preflight
+        FIRMWARE_CD_AGE_BIN: /usr/local/bin/age
       stages:
         - name: prepare cd dependencies
           script: bash Scripts/cnb_prepare_env.sh cd
@@ -96,11 +97,12 @@ main:
         wait: false
         expires: 3600
       docker:
-        image: ubuntu:24.04
+        image: docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1
       imports:
         - https://cnb.cool/b2233/openwrt-ci-secrets/-/blob/main/firmware-cd.yml
       env:
         CNB_CD_MODE: deploy
+        FIRMWARE_CD_AGE_BIN: /usr/local/bin/age
       stages:
         - name: prepare cd dependencies
           script: bash Scripts/cnb_prepare_env.sh cd
@@ -122,11 +124,12 @@ main:
         wait: false
         expires: 3600
       docker:
-        image: ubuntu:24.04
+        image: docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1
       imports:
         - https://cnb.cool/b2233/openwrt-ci-secrets/-/blob/main/firmware-cd.yml
       env:
         CNB_CD_MODE: deploy
+        FIRMWARE_CD_AGE_BIN: /usr/local/bin/age
         TARGET: cs07-10
       stages:
         - name: prepare cd dependencies
@@ -145,11 +148,12 @@ main:
         wait: false
         expires: 3600
       docker:
-        image: ubuntu:24.04
+        image: docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1
       imports:
         - https://cnb.cool/b2233/openwrt-ci-secrets/-/blob/main/firmware-cd.yml
       env:
         CNB_CD_MODE: deploy
+        FIRMWARE_CD_AGE_BIN: /usr/local/bin/age
         TARGET: all
       stages:
         - name: prepare cd dependencies
@@ -168,11 +172,12 @@ main:
         wait: false
         expires: 3600
       docker:
-        image: ubuntu:24.04
+        image: docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1
       imports:
         - https://cnb.cool/b2233/openwrt-ci-secrets/-/blob/main/firmware-cd.yml
       env:
         CNB_CD_MODE: preflight
+        FIRMWARE_CD_AGE_BIN: /usr/local/bin/age
       stages:
         - name: prepare cd dependencies
           script: bash Scripts/cnb_prepare_env.sh cd
@@ -190,11 +195,12 @@ main:
         wait: false
         expires: 3600
       docker:
-        image: ubuntu:24.04
+        image: docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1
       imports:
         - https://cnb.cool/b2233/openwrt-ci-secrets/-/blob/main/firmware-cd.yml
       env:
         CNB_CD_MODE: deploy
+        FIRMWARE_CD_AGE_BIN: /usr/local/bin/age
       stages:
         - name: prepare cd dependencies
           script: bash Scripts/cnb_prepare_env.sh cd
