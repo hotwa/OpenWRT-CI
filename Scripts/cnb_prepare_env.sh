@@ -203,7 +203,7 @@ case "$MODE" in
     ;;
   cd)
     install_apt_packages \
-      bash ca-certificates coreutils curl gawk git gzip iproute2 jq \
+      aria2 bash ca-certificates coreutils curl gawk git gzip iproute2 jq \
       netcat-openbsd openssh-client python3 rsync tar unzip
     install_gh_cli
     ;;

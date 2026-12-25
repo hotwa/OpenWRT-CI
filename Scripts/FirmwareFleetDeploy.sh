@@ -326,6 +326,63 @@ verify_extracted_artifact() {
 	printf '%s' "$image"
 }
 
+download_artifact_archive() {
+	local artifact_id="$1" archive="$2" id="$3" gh_path token attempt redirect_url
+	gh_path="$(command -v gh 2>/dev/null || true)"
+	token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
+	# Preserve unit-test mock `gh` fixtures; use segmented SAS HTTP download only with system gh + token.
+	case "$gh_path" in
+		/usr/bin/gh|/usr/local/bin/gh) ;;
+		*)
+			download_artifact_archive "$artifact_id" "$archive" "$id"
+			return 0
+			;;
+	esac
+	if [ -z "$token" ] || ! command -v curl >/dev/null 2>&1; then
+		gh api "repos/$REPOSITORY/actions/artifacts/$artifact_id/zip" > "$archive" || die "failed to download artifact for $id"
+		return 0
+	fi
+	for attempt in 1 2 3; do
+		rm -f "$archive" "${archive}.aria2"
+		# Resolve fresh 302 Azure Blob SAS URL without forwarding GitHub Bearer header to Azure SAS.
+		redirect_url="$(curl -fsS --retry 2 --connect-timeout 15 --max-time 30 -o /dev/null -w '%{redirect_url}' \
+			-H "Authorization: Bearer $token" \
+			-H "Accept: application/vnd.github+json" \
+			"https://api.github.com/repos/$REPOSITORY/actions/artifacts/$artifact_id/zip" || true)"
+		if [ -z "$redirect_url" ]; then
+			echo "WARN: failed to resolve 302 artifact URL for $id (attempt $attempt/3)" >&2
+			sleep 3
+			continue
+		fi
+		echo "downloading encrypted artifact $artifact_id for $id (attempt $attempt/3)..." >&2
+		if command -v aria2c >/dev/null 2>&1; then
+			if aria2c \
+				--allow-overwrite=true \
+				--auto-file-renaming=false \
+				--max-connection-per-server=16 \
+				--split=16 \
+				--min-split-size=4M \
+				--connect-timeout=15 \
+				--timeout=30 \
+				--max-tries=3 \
+				--retry-wait=2 \
+				--summary-interval=15 \
+				--console-log-level=warn \
+				-d "$(dirname "$archive")" \
+				-o "$(basename "$archive")" \
+				"$redirect_url" 2>&1 | sed 's/?[^[:space:])]*/?<redacted>/g' >&2 && [ -s "$archive" ]; then
+				return 0
+			fi
+		fi
+		if curl -fSL --retry 2 --connect-timeout 20 --speed-time 30 --speed-limit 65536 -o "$archive" "$redirect_url" && [ -s "$archive" ]; then
+			return 0
+		fi
+		echo "WARN: artifact download attempt $attempt/3 failed for $id; retrying with fresh SAS URL..." >&2
+		sleep 3
+	done
+	die "failed to download artifact for $id"
+}
+
 fetch_verify() {
 	local inventory="$1" target="$2" default_run_id="$3" output_dir="$4"
 	local record id config device resolved_run_id artifact_json artifact_count artifact_id archive raw_dir clear_dir age_cache_dir image run_json source_commit fleet_commit=""
