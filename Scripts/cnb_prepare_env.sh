@@ -20,6 +20,11 @@ else
 fi
 
 export DEBIAN_FRONTEND=noninteractive
+export TZ="${TZ:-UTC}"
+if [ "$(id -u)" -eq 0 ] && [ ! -e /etc/localtime ]; then
+  ln -sf /usr/share/zoneinfo/Etc/UTC /etc/localtime 2>/dev/null || true
+  printf "%s\n" "Etc/UTC" > /etc/timezone 2>/dev/null || true
+fi
 
 APT_UPDATED=0
 
@@ -75,7 +80,7 @@ install_apt_packages() {
     return 0
   fi
   apt_update_once
-  $SUDO apt-get install -y -qq --no-install-recommends "${missing[@]}"
+  $SUDO env DEBIAN_FRONTEND=noninteractive TZ=UTC apt-get install -y -qq --no-install-recommends "${missing[@]}"
 }
 
 install_gh_cli() {
