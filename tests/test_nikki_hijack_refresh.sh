@@ -225,7 +225,7 @@ run_hotplug() {
 reset_state
 run_hotplug
 grep -Fq -- "-S $STATE/hijack.ut" "$STATE/utpl_calls" || fail "utpl was not invoked for $TMP"
-grep -Fq '^destroy table inet nikki$' "$STATE/nft_applied" || fail "nft table was not replaced atomically (missing destroy prefix)"
+grep -q '^destroy table inet nikki$' "$STATE/nft_applied" || fail "nft table was not replaced atomically (missing destroy prefix)"
 grep -Fq 'table inet nikki {' "$STATE/nft_applied" || fail "rendered rules not passed to nft -f -"
 grep -Fq '"br-lan"' "$STATE/nft_applied" || fail "rendered table lacks br-lan"
 grep -Fq 'refreshed hijack table after lan became ready (br-lan)' "$STATE/logger" || fail "missing refresh log line"
