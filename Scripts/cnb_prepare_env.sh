@@ -27,12 +27,12 @@ switch_to_tencent_mirror() {
   local changed=0
   if [ -f /etc/apt/sources.list.d/ubuntu.sources ] && grep -q 'archive\.ubuntu\.com\|security\.ubuntu\.com' /etc/apt/sources.list.d/ubuntu.sources; then
     $SUDO cp -a /etc/apt/sources.list.d/ubuntu.sources /tmp/ubuntu.sources.orig
-    $SUDO sed -i 's|http://archive.ubuntu.com/ubuntu|https://mirrors.cloud.tencent.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://mirrors.cloud.tencent.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
+    $SUDO sed -i 's|http://archive.ubuntu.com/ubuntu|http://mirrors.cloud.tencent.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|http://mirrors.cloud.tencent.com/ubuntu|g' /etc/apt/sources.list.d/ubuntu.sources
     changed=1
   fi
   if [ -f /etc/apt/sources.list ] && grep -q 'archive\.ubuntu\.com\|security\.ubuntu\.com' /etc/apt/sources.list; then
     $SUDO cp -a /etc/apt/sources.list /tmp/sources.list.orig
-    $SUDO sed -i 's|http://archive.ubuntu.com/ubuntu|https://mirrors.cloud.tencent.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|https://mirrors.cloud.tencent.com/ubuntu|g' /etc/apt/sources.list
+    $SUDO sed -i 's|http://archive.ubuntu.com/ubuntu|http://mirrors.cloud.tencent.com/ubuntu|g; s|http://security.ubuntu.com/ubuntu|http://mirrors.cloud.tencent.com/ubuntu|g' /etc/apt/sources.list
     changed=1
   fi
   return $((1 - changed))
