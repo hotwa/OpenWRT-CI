@@ -111,4 +111,36 @@ bash "$ROOT_DIR/Scripts/ConfigureCpeIpv6.sh" "$TMP/overlay" true >/dev/null
 grep -Fq '15 * * * * /usr/libexec/cpe5g-ipv6/sms-quota-calibrate.sh' "$TMP/overlay/etc/uci-defaults/93-cpe-5g-ipv6"
 grep -Fq '10 0 1 * * /usr/libexec/cpe5g-ipv6/sms-quota-calibrate.sh --send' "$TMP/overlay/etc/uci-defaults/93-cpe-5g-ipv6"
 
+# 10. Optional ntfy transition alert hook fires on cutoff transition and ignores steady state
+python3 - "$SCRIPT" "$TMP" <<'PY'
+import http.server, json, os, subprocess, threading, sys
+script, tmp = sys.argv[1], sys.argv[2]
+received = []
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        ln = int(self.headers.get("Content-Length", "0"))
+        received.append((self.headers.get("Title",""), self.headers.get("Authorization",""), self.rfile.read(ln).decode()))
+        self.send_response(200); self.end_headers()
+    def log_message(self, *a): pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+t = threading.Thread(target=srv.serve_forever, daemon=True); t.start()
+port = srv.server_address[1]
+tok_file = os.path.join(tmp, "ntfy.tok")
+open(tok_file, "w").write("tk_mock_test\n")
+os.chmod(tok_file, 0o600)
+cfg = os.path.join(tmp, "quota", "sms-calibrate.json")
+json.dump({"ntfy_url": f"http://127.0.0.1:{port}/topic", "ntfy_token_file": tok_file}, open(cfg, "w"))
+os.chmod(cfg, 0o600)
+env = {**os.environ, "CPE_QUOTA_DIR": f"{tmp}/quota", "CPE_SMS_STATUS_FILE": f"{tmp}/run/sms-calibration.json",
+       "CPE_SMS_LAST_FILE": f"{tmp}/quota/sms-calibration-last.json", "CPE_CARRIER_GUARD_FILE": f"{tmp}/quota/carrier-guard.json",
+       "CPE_LEDGER_FILE": f"{tmp}/quota/ledger.json", "CPE_SMS_CONFIG_FILE": cfg, "CPE_SMS_LOCK_DIR": f"{tmp}/sms.lock",
+       "CPE_USB_ADB_PY": f"{tmp}/fake_adb.py", "MOCK_SMS_MODE": "low_rem"}
+subprocess.run(["sh", script, "--parse-latest"], env=env, check=True, stdout=subprocess.DEVNULL)
+assert len(received) == 1 and "cutoff triggered" in received[0][0] and received[0][1] == "Bearer tk_mock_test", received
+# Repeat same blocked state -> no duplicate alert
+subprocess.run(["sh", script, "--parse-latest"], env=env, check=True, stdout=subprocess.DEVNULL)
+assert len(received) == 1, received
+srv.shutdown()
+PY
+
 echo "PASS: test_cpe_sms_quota_calibrate.sh"

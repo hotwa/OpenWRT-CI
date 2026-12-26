@@ -78,7 +78,7 @@
 | [cpe-service-publishing.md](cpe-service-publishing.md) | 现行 | 内网 API HTTPS 发布设计 |
 | [cpe-api-container.md](cpe-api-container.md) | 现行 | CPE B CLIProxyAPI 容器 |
 | [cpe-wifi.md](cpe-wifi.md) | 现行 | CPE-5G RE-SS-01 无线候选配置 |
-| [cpe-telecom-quota-calibration.md](cpe-telecom-quota-calibration.md) | 历史方案（已由 10001 短信守护取代） | 原 `ChinaTelecomMonitor` 软校准方案说明（`3006` 受限，现网改用 `sms-quota-calibrate.sh`） |
+| [cpe-sms-quota-guard.md](cpe-sms-quota-guard.md) | 现行 | 中国电信 `10001` 短信额度校准、`2G/1G/72h` 断流守护与可选 `ntfy` 告警手册 |
 
 ### 3.2 `re-cs-02`（`192.168.11.1`）与 `re-cs-07`（`192.168.10.1`）
 
@@ -113,3 +113,4 @@
 | [archive/boot-recovery-followup-2026-09-10.md](archive/boot-recovery-followup-2026-09-10.md) | 2026-09-10 开机恢复跟进记录 |
 | [archive/multica-role-sync-live-2026-09-10.md](archive/multica-role-sync-live-2026-09-10.md) | 2026-09-10 Multica 角色同步实机验证 |
 | [archive/multica-unattended-verification-2026-09-10.md](archive/multica-unattended-verification-2026-09-10.md) | 2026-09-10 Multica 无人值守验证 |
+| [archive/cpe-telecom-quota-calibration.md](archive/cpe-telecom-quota-calibration.md) | 已退役的原 `ChinaTelecomMonitor` 软校准说明（已由 `cpe-sms-quota-guard.md` 取代） |

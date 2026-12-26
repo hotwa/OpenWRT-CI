@@ -38,6 +38,8 @@ FIRMWARE_CD_SSH_PRIVATE_KEY: |
 FIRMWARE_CD_KNOWN_HOSTS: |
   <同时收录四台路由器 FQDN 的 Tailscale SSH Host Key 与 Dropbear Host Key 公钥行>
 # 可选告警（推荐指向自建 ntfy https://notify.jmsu.top/<topic>；deny-all 模式必须配 write-only CD_ALERT_TOKEN）
+# 现网 ECS (112.124.106.23) 已建最小权限账号 openwrt-cd-publisher（仅 write-only nikki-sub-7ies2y0b）；
+# 备份路径 /root/backup/ntfy-openwrt-cd-20261226-140943/（严禁把 token 写入代码仓或对话）。
 # CD_ALERT_WEBHOOK_URL: "https://notify.jmsu.top/nikki-sub-7ies2y0b"
 # CD_ALERT_TOKEN: "<ntfy write-only token>"
 # CD_ALERT_FORMAT: "auto"           # auto | ntfy | wecom | json

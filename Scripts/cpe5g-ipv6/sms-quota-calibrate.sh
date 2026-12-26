@@ -233,10 +233,86 @@ print(json.dumps({"status": status, "guard": guard}, ensure_ascii=False))
 PYEOF
 }
 
+maybe_send_ntfy_alert() {
+	prev_status_file="$1"
+	new_status_json="$2"
+	[ -r "$CONFIG_FILE" ] || return 0
+	"$PYTHON_BIN" - "$CONFIG_FILE" "$prev_status_file" "$new_status_json" <<'PYEOF' 2>/dev/null || true
+import json, os, sys, urllib.request
+
+cfg_path, prev_path, new_raw = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    cfg = json.load(open(cfg_path, encoding="utf-8"))
+    url = str(cfg.get("ntfy_url", "") or "").strip()
+    if not url:
+        sys.exit(0)
+    cur = json.loads(new_raw)
+except Exception:
+    sys.exit(0)
+
+prev_level = "ok"
+prev_blocked = False
+if prev_path and os.path.isfile(prev_path):
+    try:
+        prev = json.load(open(prev_path, encoding="utf-8"))
+        prev_level = str(prev.get("alert_level", "ok") or "ok")
+        prev_blocked = bool(prev.get("carrier_blocked", False))
+    except Exception:
+        pass
+
+cur_level = str(cur.get("alert_level", "ok") or "ok")
+cur_blocked = bool(cur.get("carrier_blocked", False))
+
+should_alert = False
+if cur_blocked and not prev_blocked:
+    title = "CPE-5G data cutoff triggered"
+    prio = "high"
+    tags = "rotating_light"
+    should_alert = True
+elif prev_blocked and not cur_blocked:
+    title = "CPE-5G data cutoff cleared"
+    prio = "default"
+    tags = "white_check_mark"
+    should_alert = True
+elif cur_level in ("warn_80", "crit_90", "over_100") and cur_level != prev_level:
+    title = f"CPE-5G quota alert: {cur_level}"
+    prio = "high" if cur_level in ("crit_90", "over_100") else "default"
+    tags = "warning" if cur_level == "warn_80" else "rotating_light"
+    should_alert = True
+
+if not should_alert:
+    sys.exit(0)
+
+body = (
+    f"month={cur.get('month')} used={cur.get('used_gb')}G/{cur.get('total_gb')}G "
+    f"({cur.get('ratio_pct')}%) rem={cur.get('remaining_gb')}G "
+    f"buffer={cur.get('buffer_gb')}G blocked={cur_blocked}"
+).encode("utf-8")
+
+headers = {"Title": title, "Priority": prio, "Tags": tags}
+tok_file = str(cfg.get("ntfy_token_file", "") or "").strip()
+if tok_file and os.path.isfile(tok_file):
+    try:
+        tok = open(tok_file, encoding="utf-8").read().strip()
+        if tok:
+            headers["Authorization"] = f"Bearer {tok}"
+    except Exception:
+        pass
+
+req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+try:
+    with urllib.request.urlopen(req, timeout=8) as _:
+        pass
+except Exception:
+    pass
+PYEOF
+}
+
 emit_and_persist() {
 	bundle="$1"
 	status_json="$("$PYTHON_BIN" -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["status"], ensure_ascii=False))' "$bundle")"
 	guard_json="$("$PYTHON_BIN" -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["guard"], ensure_ascii=False))' "$bundle")"
+	maybe_send_ntfy_alert "$LAST_FILE" "$status_json"
 	write_json_atomic "$STATUS_FILE" "$status_json"
 	write_json_atomic "$LAST_FILE" "$status_json"
 	write_json_atomic "$GUARD_FILE" "$guard_json"
