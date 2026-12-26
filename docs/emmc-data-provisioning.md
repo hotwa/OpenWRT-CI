@@ -99,3 +99,7 @@ RE-CS-07 及 CPE-5G B 工作流明确启用它；其它机型仍必须先完成�
 已经存在 `LABEL=openwrt-data` 的设备不会被重新格式化；但标签自动挂载仍要求
 该 RE 工作流明确启用 `agent-storage.main.enabled=1`，通用镜像不会把标签本身
 视作未知磁盘的挂载授权。
+
+## 与 `cpe5g-tailnet-udx` 的联动
+
+在 `cpe-5g-s13` 上，`S99cpe5g-tailnet-udx` 严格依赖 `/data` 为真实块设备挂载且 `/data/tailscale/tailscaled.state` 非空、权限 `0600`/`0400` 后才恢复 Tailscale Serve TCP `6677` 转发。若 `/data` 未挂载或被清空，组件不会伪装成功，也不会触发重新注册。

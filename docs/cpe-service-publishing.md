@@ -237,3 +237,41 @@ SIM 换前缀后公网已自动恢复，但单条 Lucky 原生 DDNS 任务仍为
 仍需核对实际错误与云权限。本次未修改 RAM 策略，不能声称 DDNS 已修复。
 本次固件仅完成升级后的启动验收，没有追加两次软重启、断电冷启动或物理
 USB 插拔测试；旧 `7754eb8` 的重启记录不能作为 `50e37ae` 的这些验收。
+
+## S13 UDX710 Tailnet 私有管理入口（`cpe5g-tailnet-udx`）
+
+仅面向 `cpe-5g-s13`（CPE-5G WiFi B，`WRT_CPE_5G=true` + `WRT_CPE_IPV6=true` + `WRT_REQUIRED_DEVICE=jdcloud_re-ss-01` + `WRT_HEADSCALE_HOSTNAME=cpe-5g-s*`）固化 Tailscale Serve TCP `6677` 私有转发：
+
+```text
+Tailnet 客户端 → http://100.64.0.53:6677/ 或 http://cpe-5g-s13.hs.jmsu.top:6677/
+  → tailscaled Serve TCP 6677 (无 Funnel，无 0.0.0.0/LAN/公网 IPv6 监听)
+  → 192.168.66.1:6677（UDX710 原生管理后台，保留自身登录）
+```
+
+1. **正常保留配置升级的恢复机制**：
+   - `S19emmc-data-provision` → `S90data-runtime` → `S96tailscale-state-persist` → `S98headscale-auto-enroll` → **`S99cpe5g-tailnet-udx`**。
+   - 仅在 `/data` 持久化挂载就绪、`tailscaled.state`（`0600`）有效、Tailscale 已登录且节点短名匹配 `cpe-5g-s13`、`usb0` 与 `192.168.66.1:6677` 可达时，才读取 `tailscale serve status --json` 并幂等补建 `TCP.6677.TCPForward=192.168.66.1:6677`；绝不执行 `tailscale serve reset`，绝不覆盖其他端口 Serve 配置，绝不开启 Funnel。
+   - `/etc/config/cpe5g_tailnet_udx` 已列入 `/lib/upgrade/keep.d/cpe5g-tailnet-udx`，手动 UCI 禁用会在 `sysupgrade -f` 后保留。
+2. **`/data` 被清空的影响**：若整盘重分区/清空 `/data/tailscale/tailscaled.state`，原 Headscale 节点身份与原 IP（`100.64.0.53`）可能丢失；新节点授权后，组件仍会按 `expected_hostname` 恢复 Serve 并提示 IP 已变化，绝不擅自删除或重注册节点。
+3. **检查状态**：
+   ```sh
+   /usr/libexec/cpe5g-tailnet-udx status
+   tailscale serve status --json
+   ```
+4. **单独关闭与恢复 6677 转发**（保留其他 Serve 规则）：
+   ```sh
+   # 仅停用自动恢复并关闭 6677
+   uci set cpe5g_tailnet_udx.main.enabled='0' && uci commit cpe5g_tailnet_udx
+   tailscale serve --tcp=6677 off
+   # 恢复
+   uci set cpe5g_tailnet_udx.main.enabled='1' && uci commit cpe5g_tailnet_udx
+   /etc/init.d/cpe5g-tailnet-udx start
+   ```
+5. **验证无公网暴露**：
+   ```sh
+   (ss -ltn 2>/dev/null || netstat -ltn) | grep ':6677'
+   # 仅允许出现 Tailnet IPv4/IPv6；不得出现 0.0.0.0:6677、:::6677 或 192.168.13.1:6677
+   tailscale serve status --json   # 不得出现 AllowFunnel.*6677: true
+   ```
+6. **回滚本次新增功能**：关闭 `cpe5g_tailnet_udx.main.enabled='0'` 并执行 `tailscale serve --tcp=6677 off`，或在 Git 仓库 revert 对应提交后重新编译 CPE-5G WiFi B 固件。
+7. **为什么不能使用普通 DNAT**：实测经普通 DNAT 访问 `192.168.66.1:6677` 时，`usb0` 收到模组 `SYN-ACK` 后策略路由表 `5` 会将回包重新送回 `192.168.66.1`，导致 Tailnet 浏览器连接超时；因此必须使用 Tailscale Serve TCP 用户态转发（由 `tailscaled` 终止连接）。

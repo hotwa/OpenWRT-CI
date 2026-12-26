@@ -560,6 +560,14 @@ jobs:
             add_file cpe/lucky-private-generator "$GITHUB_WORKSPACE/Scripts/ConfigureCpeLuckyRemote.sh"
             printf '%s\t%s\n' cpe/ipv6-modules "$(wrt_cache_tree_digest "$GITHUB_WORKSPACE/Scripts/cpe5g-ipv6")" >> "$manifest"
           fi
+          if [ "${WRT_CPE_5G:-false}" = true ] && [ "${WRT_CPE_IPV6:-false}" = true ] && [ "${WRT_REQUIRED_DEVICE:-}" = jdcloud_re-ss-01 ]; then
+            case "${WRT_HEADSCALE_HOSTNAME:-}" in
+              cpe-5g-s[0-9]*)
+                add_file cpe/tailnet-udx-generator "$GITHUB_WORKSPACE/Scripts/ConfigureCpeTailnetUdx.sh"
+                printf '%s\t%s\n' cpe/tailnet-udx-modules "$(wrt_cache_tree_digest "$GITHUB_WORKSPACE/Scripts/cpe5g-tailnet-udx")" >> "$manifest"
+                ;;
+            esac
+          fi
           add_value cpe/api-gateway "${WRT_CPE_API_GATEWAY:-false}"
           if [ "${WRT_CPE_API_GATEWAY:-false}" = true ]; then
             add_file cpe/api-image-fetcher "$GITHUB_WORKSPACE/Scripts/fetch_cpe_api_image.py"
@@ -786,6 +794,33 @@ jobs:
               cp -r "$GITHUB_WORKSPACE/Scripts/cpe5g-ipv6/route-audit-package/." "$GITHUB_WORKSPACE/wrt/package/cpe6-route-audit/"
             fi
             $GITHUB_WORKSPACE/Scripts/ConfigureCpeIpv6.sh "$GITHUB_WORKSPACE/wrt/files" "${WRT_CPE_IPV6:-false}"
+            cpe_tailnet_udx_enable=false
+            if [ "${WRT_CPE_5G:-false}" = true ] &&
+               [ "${WRT_CPE_IPV6:-false}" = true ] &&
+               [ "${WRT_REQUIRED_DEVICE:-}" = jdcloud_re-ss-01 ]; then
+              case "${WRT_HEADSCALE_HOSTNAME:-}" in
+                cpe-5g-s[0-9]*) cpe_tailnet_udx_enable=true ;;
+              esac
+            fi
+            $GITHUB_WORKSPACE/Scripts/ConfigureCpeTailnetUdx.sh "$GITHUB_WORKSPACE/wrt/files" "$cpe_tailnet_udx_enable" "${WRT_HEADSCALE_HOSTNAME:-}"
+            if [ "$cpe_tailnet_udx_enable" = true ]; then
+              for req_exec in                 "$GITHUB_WORKSPACE/wrt/files/usr/libexec/cpe5g-tailnet-udx"                 "$GITHUB_WORKSPACE/wrt/files/etc/init.d/cpe5g-tailnet-udx"                 "$GITHUB_WORKSPACE/wrt/files/etc/uci-defaults/99-cpe5g-tailnet-udx"                 "$GITHUB_WORKSPACE/wrt/files/etc/hotplug.d/iface/99-cpe5g-tailnet-udx"; do
+                test -x "$req_exec" || { echo "ERROR: missing executable $req_exec" >&2; exit 1; }
+                sh -n "$req_exec"
+              done
+              grep -Fq "START=99" "$GITHUB_WORKSPACE/wrt/files/etc/init.d/cpe5g-tailnet-udx" || { echo "ERROR: cpe5g-tailnet-udx must use START=99" >&2; exit 1; }
+              grep -Fq "option enabled '1'" "$GITHUB_WORKSPACE/wrt/files/etc/config/cpe5g_tailnet_udx" || { echo "ERROR: cpe5g-tailnet-udx default enabled must be 1" >&2; exit 1; }
+              grep -Fq "option expected_hostname '${WRT_HEADSCALE_HOSTNAME}'" "$GITHUB_WORKSPACE/wrt/files/etc/config/cpe5g_tailnet_udx" || { echo "ERROR: cpe5g-tailnet-udx expected_hostname mismatch" >&2; exit 1; }
+              if grep -Eq 'tailscale[[:space:]]+serve[[:space:]]+reset|--funnel' "$GITHUB_WORKSPACE/wrt/files/usr/libexec/cpe5g-tailnet-udx"; then
+                echo "ERROR: forbidden tailscale serve reset or funnel found in cpe5g-tailnet-udx" >&2
+                exit 1
+              fi
+            else
+              test ! -e "$GITHUB_WORKSPACE/wrt/files/usr/libexec/cpe5g-tailnet-udx" || {
+                echo "ERROR: cpe5g-tailnet-udx must not be staged for non-CPE-S13 builds" >&2
+                exit 1
+              }
+            fi
             if [ "${WRT_CPE_API_GATEWAY:-false}" = true ]; then
               test "${WRT_CPE_5G:-false}" = true &&
               test "${WRT_CPE_IPV6:-false}" = true &&

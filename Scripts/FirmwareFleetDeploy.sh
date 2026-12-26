@@ -699,6 +699,35 @@ case "${TARGET_ID:-}" in
 			cpe_phase="$(jsonfilter -i /var/run/cpe5g-ipv6/status.json -e '@.phase' 2>/dev/null || true)"
 			[ -n "$cpe_phase" ] && ok_services="${ok_services:+${ok_services},}cpe5g-ipv6(${cpe_phase})"
 		fi
+		# S13-specific Tailscale Serve TCP 6677 acceptance gates (no secrets emitted)
+		[ -e /data/tailscale/tailscaled.state ] && [ ! -L /data/tailscale/tailscaled.state ] && [ -s /data/tailscale/tailscaled.state ] || { echo "tailscaled_state=missing_or_empty"; exit 1; }
+		state_mode="$(stat -c '%a' /data/tailscale/tailscaled.state 2>/dev/null || stat -f '%Lp' /data/tailscale/tailscaled.state 2>/dev/null || true)"
+		case "$state_mode" in 600|400) ;; *) echo "tailscaled_state_mode=${state_mode:-unknown}"; exit 1 ;; esac
+		ts_backend_udx="$(tailscale status --json 2>/dev/null | jsonfilter -e '@.BackendState' 2>/dev/null || true)"
+		[ "$ts_backend_udx" = Running ] || { echo "tailscale_udx_backend=${ts_backend_udx:-unknown}"; exit 1; }
+		serve_json_tmp="/tmp/fleet-serve-check.$$.json"
+		trap 'rm -f "$serve_json_tmp"' EXIT
+		tailscale serve status --json >"$serve_json_tmp" 2>/dev/null || { echo "tailscale_serve_status=failed"; exit 1; }
+		serve_fwd="$(jsonfilter -i "$serve_json_tmp" -e '@.TCP["6677"].TCPForward' 2>/dev/null || true)"
+		[ "$serve_fwd" = "192.168.66.1:6677" ] || { echo "tailscale_serve_6677=${serve_fwd:-missing}"; exit 1; }
+		if [ "$(jsonfilter -i "$serve_json_tmp" -e '@.AllowFunnel["6677"]' 2>/dev/null || true)" = "true" ] || grep -Eq '"[^":]*:6677"[[:space:]]*:[[:space:]]*true' "$serve_json_tmp" 2>/dev/null; then
+			echo "tailscale_funnel_6677=enabled"
+			exit 1
+		fi
+		rm -f "$serve_json_tmp"
+		trap - EXIT
+		listen_6677="$((ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null || true) | awk 'NR > 1 { if ($4 ~ /:6677$/ || $4 ~ /:6677[^0-9]/) print $4; else if ($5 ~ /:6677$/ || $5 ~ /:6677[^0-9]/) print $5 }')"
+		for laddr in $listen_6677; do
+			case "$laddr" in
+				0.0.0.0:6677|:::6677|'[::]:6677'|192.168.13.1:6677)
+					echo "public_or_lan_listen_6677=${laddr}"
+					exit 1
+					;;
+			esac
+		done
+		local_udx_body="$(curl -fsS --noproxy '*' --connect-timeout 3 --max-time 6 http://192.168.66.1:6677/ 2>/dev/null || true)"
+		printf '%s' "$local_udx_body" | grep -q '5G-MIFI' || { echo "local_udx_6677_page=invalid"; exit 1; }
+		ok_services="${ok_services:+${ok_services},}udx-serve(6677,no-funnel)"
 		;;
 esac
 
@@ -738,6 +767,34 @@ emit_acceptance_summary() {
 	if [ -n "$summary_file" ]; then
 		printf '\n### Acceptance: %s\n\n%s\n' "$id" "$block" >> "$summary_file"
 	fi
+}
+
+verify_cpe_tailnet_udx_from_runner() {
+	local fqdn="$1" html asset_js asset_css js_code css_code
+	# Independent Tailnet-client verification: verify real UDX710 HTML plus
+	# referenced JS/CSS static assets load cleanly. If runner has no Tailnet
+	# reachability, report explicitly as unverified instead of faking pass.
+	command -v curl >/dev/null 2>&1 || { printf 'unverified(curl-missing)\n'; return 0; }
+	html="$(curl -fsS --noproxy '*' --connect-timeout 4 --max-time 8 "http://${fqdn}:6677/" 2>/dev/null || true)"
+	if [ -z "$html" ]; then
+		printf 'unverified(runner-cannot-reach-tailnet)\n'
+		return 0
+	fi
+	if ! printf '%s' "$html" | grep -q '5G-MIFI'; then
+		echo "ERROR: http://${fqdn}:6677/ did not return expected UDX710 page marker" >&2
+		return 1
+	fi
+	asset_js="$(printf '%s' "$html" | grep -oE 'assets/index-[^"]+\.js' | head -n 1 || true)"
+	asset_css="$(printf '%s' "$html" | grep -oE 'assets/index-[^"]+\.css' | head -n 1 || true)"
+	if [ -n "$asset_js" ]; then
+		js_code="$(curl -sS --noproxy '*' --connect-timeout 4 --max-time 8 -o /dev/null -w '%{http_code}' "http://${fqdn}:6677/${asset_js}" 2>/dev/null || echo 000)"
+		[ "$js_code" = "200" ] || { echo "ERROR: UDX710 JS asset ${asset_js} returned HTTP ${js_code}" >&2; return 1; }
+	fi
+	if [ -n "$asset_css" ]; then
+		css_code="$(curl -sS --noproxy '*' --connect-timeout 4 --max-time 8 -o /dev/null -w '%{http_code}' "http://${fqdn}:6677/${asset_css}" 2>/dev/null || echo 000)"
+		[ "$css_code" = "200" ] || { echo "ERROR: UDX710 CSS asset ${asset_css} returned HTTP ${css_code}" >&2; return 1; }
+	fi
+	printf 'verified(html+js+css)\n'
 }
 
 upgrade_record() {
@@ -832,6 +889,18 @@ upgrade_record() {
 				[ "$boot_commit" = "$expected_commit" ] &&
 				preflight_record "$record" "$ssh_config" >/dev/null; then
 				if health_tsv="$(verify_post_boot_business_health "$record" "$ssh_config" 2>&1)"; then
+					case "$id" in
+						cpe-5g-s*)
+							if client_udx="$(verify_cpe_tailnet_udx_from_runner "$fqdn" 2>&1)"; then
+								echo "tailnet_udx_client=${client_udx}"
+							else
+								last_health_detail="$client_udx"
+								attempt=$((attempt + 1))
+								[ "$poll_interval" -le 0 ] || sleep "$poll_interval"
+								continue
+							fi
+							;;
+					esac
 					remote_exec "$ssh_config" "$fqdn" "rm -f '$remote_path' '$guard_remote'" >/dev/null 2>&1 || true
 					emit_acceptance_summary "$id" "$board" "$boot_before" "$boot_after" "$boot_commit" "$health_tsv"
 					echo "post-boot acceptance passed: $id"

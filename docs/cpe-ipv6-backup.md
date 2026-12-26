@@ -184,3 +184,7 @@ CPE 专用恢复服务每 5 秒检查 mwan3 状态：WAN offline 且 5G online �
 设备变化不会恢复旧路由，未知状态不会修改路由；外来保留标记路由
 拒绝接管。操作记录先写后改，用于服务中断后的恢复。IPv6 始终独立
 走 SIM。旧连接不保证迁移，验收使用新连接。
+
+### S13 UDX710 私有管理转发
+
+`cpe5g-tailnet-udx` 仅通过 Tailscale Serve TCP `6677` 转发至 `192.168.66.1:6677`，不修改 `mwan3`、策略路由表 `5`、`usb0`、SIM、WAN、Nikki 或 Lucky，也不启用公网入口。详情见 [cpe-service-publishing.md](cpe-service-publishing.md)。

@@ -201,3 +201,7 @@ to detect a collision between two different firmware builds.
 ## Deployment cautions for 192.168.12.1
 
 Flashing a new image may reset DAE, mosdns, Nikki, WireGuard, and DHCP-specific runtime config. Keep a separate post-flash restore workflow for proxy mode and WireGuard settings. This auto-enroll layer only restores tailnet reachability so the router can be managed again over Headscale.
+
+## Interaction with `cpe5g-tailnet-udx` (CPE-5G S13 only)
+
+`cpe5g-tailnet-udx` runs at `START=99` (after `S96tailscale-state-persist` and `S98headscale-auto-enroll`) only on CPE-5G WiFi B images whose explicit `WRT_HEADSCALE_HOSTNAME` matches `cpe-5g-s*`. It verifies the active Tailscale node identity (`Self.DNSName` / `prefs.Hostname`) before restoring `TCP 6677 -> 192.168.66.1:6677`. It never deletes, re-enrolls, or resets Headscale identity, and never touches Tailscale SSH, ACL, DNS, or advertised LAN routes.

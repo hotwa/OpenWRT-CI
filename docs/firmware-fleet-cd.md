@@ -243,3 +243,13 @@ cmp -s /etc/init.d/openwrt-mcp /rom/etc/init.d/openwrt-mcp || cp /rom/etc/init.d
 
 `picoclaw-prepare` 会在启动时自动把旧 `65532` 账户迁移为 `65530` 并递归改属主，
 无需再手工 `chown`。
+
+### S13（`cpe-5g-s13`）UDX710 Tailnet Serve TCP `6677` 升级后验收
+
+对 `cpe-5g-s*` 设备，升级后验收除既有 `boot_id`、`firmware-commit`、`/data`、`tailscale0` 与业务服务外，还会验证：
+- `/data/tailscale/tailscaled.state` 存在、非空、非软链且权限为 `0600`/`0400`；
+- `tailscale status --json` 中 `BackendState == "Running"`；
+- `tailscale serve status --json` 中 `TCP.6677.TCPForward == "192.168.66.1:6677"` 且端口 `6677` 未启用 Funnel；
+- 本机无 `0.0.0.0:6677`、`:::6677`、`[::]:6677` 或 `192.168.13.1:6677` 监听；
+- 本机 `http://192.168.66.1:6677/` 返回包含 `5G-MIFI` 标识的 UDX710 管理页；
+- CD Runner 作为独立 Tailnet 客户端额外核验 `http://<fqdn>:6677/` 首页及所引用的 JS/CSS 静态资源均返回 HTTP `200`（若 Runner 无法直达 Tailnet，则显式打印 `tailnet_udx_client=unverified(...)`，绝不伪造通过）。

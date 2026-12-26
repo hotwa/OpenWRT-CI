@@ -230,3 +230,9 @@ What the automated CD pipeline executes for every approved target (no manual ste
 6. Post-boot acceptance (`boot_id` changed, `/etc/openwrt-ci/firmware-commit` matches, `/data` persistent, `tailscale0` IPv4/route, enabled core services + `cs02-11` `picoclaw`/`acp-mcpd` + `cpe-5g-s13` `lucky`/`mwan3`/`cpe6-route-audit-bootstrap`/`cpe5g-ipv6` phase, `/rom` init-script shadowing report) with immediate circuit breaker on any failure.
 
 Always still obtain explicit user approval before triggering `DEPLOY` / flashing any live router. Full setup and secret templates: `docs/cnb-cicd-setup.md` and `docs/firmware-fleet-cd.md`.
+
+## CPE-5G S13 Tailnet UDX710 Serve (`cpe5g-tailnet-udx`)
+
+- Only CPE-5G WiFi B images with `WRT_CPE_5G=true`, `WRT_CPE_IPV6=true`, `WRT_REQUIRED_DEVICE=jdcloud_re-ss-01`, and `WRT_HEADSCALE_HOSTNAME` matching `cpe-5g-s*` stage `Scripts/ConfigureCpeTailnetUdx.sh` (`START=99`, after `S96tailscale-state-persist` and `S98headscale-auto-enroll`).
+- Sibling `ss01-12`, `cs02-11`, `cs07-10`, and NOWIFI A must never enable `cpe5g-tailnet-udx`; never gate it on `jdcloud,re-ss-01` board name alone.
+- Keep it strictly on Tailscale Serve TCP `6677 -> 192.168.66.1:6677`: never enable Funnel, never add DNAT/firewall/public/LAN listeners (DNAT breaks return routing via policy table `5` on `usb0`), never run `tailscale serve reset`, and preserve all non-6677 Serve entries.
