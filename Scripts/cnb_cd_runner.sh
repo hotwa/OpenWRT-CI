@@ -37,12 +37,16 @@ send_cd_alert() {
     if [ -n "${CD_ALERT_TOKEN:-}" ]; then
       auth_args=(-H "Authorization: Bearer ${CD_ALERT_TOKEN}")
     fi
-    curl -fsS --max-time 10 \
+    local http_code
+    http_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 \
       "${auth_args[@]}" \
       -H "Title: ${title}" \
       -H "Priority: ${prio}" \
       -H "Tags: ${tag}" \
-      -d "$body" "$url" >/dev/null 2>&1 || echo "WARN: cnb-cd: alert webhook failed (ignored)" >&2
+      -d "$body" "$url" 2>/dev/null || echo "curl_err")"
+    if [ "$http_code" != "200" ] && [ "$http_code" != "201" ] && [ "$http_code" != "204" ]; then
+      echo "WARN: cnb-cd: alert webhook failed (http=${http_code}, ignored)" >&2
+    fi
   elif [ "$fmt" = "wecom" ]; then
     local payload
     payload="$(jq -cn --arg title "$title" --arg text "$body" \

@@ -208,6 +208,7 @@ mkdir -p "$ALERT_TMP/bin"
 cat > "$ALERT_TMP/bin/curl" <<'MOCK'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "${MOCK_ALERT_LOG:?}"
+printf '200'
 exit 0
 MOCK
 chmod +x "$ALERT_TMP/bin/curl"
