@@ -195,6 +195,29 @@ grep -Fq 'if [ -n "${CS07_BUILD_RUN_ID:-}" ] || [ -n "${MESH_BUILD_RUN_ID:-}" ] 
   exit 1
 }
 
+# Test send_cd_alert (opt-in, fail-soft, supports ntfy & JSON webhook, no secret leak).
+ALERT_TMP="$(mktemp -d)"
+trap 'rm -rf "$ALERT_TMP"' EXIT
+mkdir -p "$ALERT_TMP/bin"
+cat > "$ALERT_TMP/bin/curl" <<'MOCK'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${MOCK_ALERT_LOG:?}"
+exit 0
+MOCK
+chmod +x "$ALERT_TMP/bin/curl"
+MOCK_ALERT_LOG="$ALERT_TMP/calls.log"
+# Unset webhook -> no call
+(PATH="$ALERT_TMP/bin:$PATH" MOCK_ALERT_LOG="$MOCK_ALERT_LOG" CD_ALERT_WEBHOOK_URL="" send_cd_alert error "title" "body")
+[ ! -e "$MOCK_ALERT_LOG" ] || { echo "alert must not invoke curl when URL is empty" >&2; exit 1; }
+# ntfy endpoint -> sends Title/Priority headers
+(PATH="$ALERT_TMP/bin:$PATH" MOCK_ALERT_LOG="$MOCK_ALERT_LOG" CD_ALERT_WEBHOOK_URL="https://ntfy.example/openwrt-cd" send_cd_alert error "CD fail" "target=cs07-10")
+grep -Fq 'Priority: high' "$MOCK_ALERT_LOG" || { echo "ntfy alert missing high priority" >&2; exit 1; }
+grep -Fq 'https://ntfy.example/openwrt-cd' "$MOCK_ALERT_LOG" || { echo "ntfy alert missing URL" >&2; exit 1; }
+# JSON webhook -> sends JSON payload
+: > "$MOCK_ALERT_LOG"
+(PATH="$ALERT_TMP/bin:$PATH" MOCK_ALERT_LOG="$MOCK_ALERT_LOG" CD_ALERT_WEBHOOK_URL="https://hooks.example/bot" send_cd_alert ok "CD ok" "target=cpe-5g-s13")
+grep -Fq 'Content-Type: application/json' "$MOCK_ALERT_LOG" || { echo "json alert missing Content-Type" >&2; exit 1; }
+
 # Ensure no real-looking secret prefixes appear in newly added CNB configs/docs.
 for check_file in \
   "$ROOT_DIR/.cnb.yml" \

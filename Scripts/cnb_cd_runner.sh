@@ -14,6 +14,39 @@ die() {
   exit 1
 }
 
+send_cd_alert() {
+  local level="$1" title="$2" body="$3"
+  local url="${CD_ALERT_WEBHOOK_URL:-}"
+  [ -n "$url" ] || return 0
+  command -v curl >/dev/null 2>&1 || return 0
+  local fmt="${CD_ALERT_FORMAT:-auto}"
+  if [ "$fmt" = "auto" ]; then
+    case "$url" in
+      *ntfy*|*/openwrt-cd*|*/alerts*) fmt="ntfy" ;;
+      *) fmt="json" ;;
+    esac
+  fi
+  if [ "$fmt" = "ntfy" ]; then
+    local prio="default" tag="white_check_mark"
+    if [ "$level" = "error" ]; then
+      prio="high"
+      tag="rotating_light"
+    fi
+    curl -fsS --max-time 10 \
+      -H "Title: ${title}" \
+      -H "Priority: ${prio}" \
+      -H "Tags: ${tag}" \
+      -d "$body" "$url" >/dev/null 2>&1 || echo "WARN: cnb-cd: alert webhook failed (ignored)" >&2
+  else
+    local payload
+    payload="$(jq -n --arg level "$level" --arg title "$title" --arg text "$body" \
+      '{level: $level, title: $title, text: $text, msgtype: "text", content: ($title + "\n" + $text)}' 2>/dev/null || true)"
+    [ -n "$payload" ] || return 0
+    curl -fsS --max-time 10 -H "Content-Type: application/json" -d "$payload" "$url" >/dev/null 2>&1 \
+      || echo "WARN: cnb-cd: alert webhook failed (ignored)" >&2
+  fi
+}
+
 need_build_run_ids() {
   local target="$1" need_cs07=0 need_mesh=0 need_cpe5g=0 item
   case "$target" in
@@ -116,8 +149,17 @@ main() {
   artifacts_dir="$work_dir/artifacts"
   ts_env_file="$work_dir/tailscale-env"
   _CNB_CD_CLEANUP_DIR="$work_dir"
+  _CNB_CD_ALERT_MODE="$mode"
+  _CNB_CD_ALERT_TARGET="$target"
+  _CNB_CD_ALERT_SN="${CNB_BUILD_SN:-${CNB_BUILD_NUMBER:-${CNB_PIPELINE_ID:-local}}}"
   cleanup() {
+    local rc=$?
     bash "$SCRIPT_DIR/cleanup_ci_tailscale.sh" >/dev/null 2>&1 || true
+    if [ "$rc" -ne 0 ]; then
+      send_cd_alert error \
+        "OpenWrt CD failed (${_CNB_CD_ALERT_MODE}: ${_CNB_CD_ALERT_TARGET})" \
+        "mode=${_CNB_CD_ALERT_MODE} target=${_CNB_CD_ALERT_TARGET} sn=${_CNB_CD_ALERT_SN} rc=${rc} (no secret included; inspect CNB build log)"
+    fi
     [ -n "${_CNB_CD_CLEANUP_DIR:-}" ] && rm -rf "$_CNB_CD_CLEANUP_DIR"
   }
   trap cleanup EXIT
@@ -178,6 +220,11 @@ main() {
   if [ -s "$FIRMWARE_CD_SUMMARY_FILE" ]; then
     echo "=== Post-boot Acceptance Summary ==="
     cat "$FIRMWARE_CD_SUMMARY_FILE"
+  fi
+  if [ "${CD_ALERT_ON_SUCCESS:-false}" = "true" ]; then
+    send_cd_alert ok \
+      "OpenWrt CD succeeded (deploy: $target)" \
+      "mode=deploy target=${target} sn=${_CNB_CD_ALERT_SN} status=ok"
   fi
   echo "CNB guarded serial deploy completed cleanly."
 }
