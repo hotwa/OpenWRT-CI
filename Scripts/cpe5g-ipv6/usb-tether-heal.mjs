@@ -17,6 +17,8 @@ export const healCommand = [
  'mkdir -p /var/run/connman',
  'pidof connmand >/dev/null 2>&1 || /usr/sbin/connmand',
  'sleep 1',
+ 'connmanctl enable cellular >/dev/null 2>&1 || true',
+ 'sleep 2',
  'ip link set sipa_eth0 up 2>/dev/null || true',
  'svc=$(connmanctl services 2>/dev/null | awk "/cellular_[0-9]+_context1/{print \\$NF; exit}")',
  'if [ -n "$svc" ] && ! ip -4 route show 2>/dev/null | grep -q "^default "; then ' +
