@@ -10,7 +10,7 @@ case "$ENABLE" in true|false) ;; *) exit 1;; esac
 SOURCE="$(CDPATH= cd -- "$(dirname "$0")/cpe5g-ipv6" && pwd)"
 mkdir -p "$FILES/usr/libexec/cpe5g-ipv6" "$FILES/usr/share/cpe5g-origin" "$FILES/lib/netifd/proto" "$FILES/lib/upgrade/keep.d" "$FILES/usr/sbin" "$FILES/etc/init.d" "$FILES/etc/uci-defaults" "$FILES/etc/config" "$FILES/etc/cpe5g" "$FILES/www/luci-static/resources/protocol"
 for module in adb model probe worker audit-bootstrap usb-tether-heal quota-logger quota-ledger local-failover public-access select-origin-ipv6 lucky-origin deploy-origin-certificate restore-lucky-private reconcile-lucky-managed api-service-registry; do cp "$SOURCE/$module.mjs" "$FILES/usr/libexec/cpe5g-ipv6/$module.mjs"; done
-for command in select-origin-ipv6 deploy-origin-certificate usb-adb-shell.py; do
+for command in select-origin-ipv6 deploy-origin-certificate usb-adb-shell.py telecom-quota-calibrate.sh; do
  cp "$SOURCE/$command" "$FILES/usr/libexec/cpe5g-ipv6/$command"
  chmod 755 "$FILES/usr/libexec/cpe5g-ipv6/$command"
 done

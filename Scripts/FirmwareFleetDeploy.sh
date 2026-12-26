@@ -504,8 +504,22 @@ if [ "$MODE" = pre ]; then
 	fi
 elif [ "$MODE" = lowmem ]; then
 	stop_running_containers
-	for svc in multica openwrt-mcp samba4 containerd-test nikki cpe5g-lucky-origin cpe6-route-audit-bootstrap edge-guard-cellular-keepalive cpe-esa-origin lucky haproxy; do
+	for svc in multica openwrt-mcp samba4 containerd-test nikki cpe5g-lucky-origin cpe6-route-audit-bootstrap edge-guard-cellular-keepalive cpe-esa-origin lucky haproxy ttyd gecoosac; do
 		stop_and_record "$svc"
+	done
+	if [ -x /sbin/ifdown ] && ubus call network.interface.cpe6 status >/dev/null 2>&1; then
+		if ! grep -Fxq "__if_cpe6__" "$state_file" 2>/dev/null; then
+			printf '__if_cpe6__\n' >>"$state_file"
+		fi
+		/sbin/ifdown cpe6 >/dev/null 2>&1 || true
+	fi
+	sleep 2
+	for proc in mihomo lucky haproxy gecoosac; do
+		killall -q "$proc" 2>/dev/null || true
+	done
+	# Also stop any orphaned node helpers spawned by stopped CPE services (never touch dropbear/tailscaled/netifd).
+	for pid in $(ps w 2>/dev/null | awk '/\/usr\/libexec\/cpe5g-ipv6\/(lucky-origin|audit-bootstrap|edge-guard-cellular-keepalive|worker)\.mjs/ && !/awk/ {print $1}'); do
+		kill "$pid" 2>/dev/null || true
 	done
 	sync
 	echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true
@@ -523,7 +537,10 @@ restore_remote_quiesced_services() {
 state_file=/tmp/fw-cd-quiesced.state
 ctr_state=/tmp/fw-cd-containers.state
 if [ -f "$state_file" ]; then
-	for svc in samba4 openwrt-mcp nikki containerd-test multica gecoosac haproxy lucky cpe-esa-origin cpe5g-lucky-origin cpe6-route-audit-bootstrap edge-guard-cellular-keepalive; do
+	if grep -Fxq "__if_cpe6__" "$state_file" 2>/dev/null && [ -x /sbin/ifup ]; then
+		/sbin/ifup cpe6 >/dev/null 2>&1 || true
+	fi
+	for svc in samba4 openwrt-mcp nikki containerd-test multica gecoosac haproxy lucky cpe-esa-origin cpe5g-lucky-origin cpe6-route-audit-bootstrap edge-guard-cellular-keepalive ttyd; do
 		if grep -Fxq "$svc" "$state_file" 2>/dev/null && [ -x "/etc/init.d/$svc" ]; then
 			"/etc/init.d/$svc" start >/dev/null 2>&1 || true
 		fi
