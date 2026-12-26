@@ -504,7 +504,7 @@ if [ "$MODE" = pre ]; then
 	fi
 elif [ "$MODE" = lowmem ]; then
 	stop_running_containers
-	for svc in multica openwrt-mcp samba4 containerd-test nikki cpe5g-lucky-origin cpe6-route-audit-bootstrap edge-guard-cellular-keepalive cpe-esa-origin lucky haproxy ttyd gecoosac; do
+	for svc in cron uhttpd wpad multica openwrt-mcp samba4 containerd-test nikki cpe5g-lucky-origin cpe6-route-audit-bootstrap edge-guard-cellular-keepalive cpe-esa-origin lucky haproxy ttyd gecoosac; do
 		stop_and_record "$svc"
 	done
 	if [ -x /sbin/ifdown ] && ubus call network.interface.cpe6 status >/dev/null 2>&1; then
@@ -540,7 +540,7 @@ if [ -f "$state_file" ]; then
 	if grep -Fxq "__if_cpe6__" "$state_file" 2>/dev/null && [ -x /sbin/ifup ]; then
 		/sbin/ifup cpe6 >/dev/null 2>&1 || true
 	fi
-	for svc in samba4 openwrt-mcp nikki containerd-test multica gecoosac haproxy lucky cpe-esa-origin cpe5g-lucky-origin cpe6-route-audit-bootstrap edge-guard-cellular-keepalive ttyd; do
+	for svc in cron uhttpd wpad samba4 openwrt-mcp nikki containerd-test multica gecoosac haproxy lucky cpe-esa-origin cpe5g-lucky-origin cpe6-route-audit-bootstrap edge-guard-cellular-keepalive ttyd; do
 		if grep -Fxq "$svc" "$state_file" 2>/dev/null && [ -x "/etc/init.d/$svc" ]; then
 			"/etc/init.d/$svc" start >/dev/null 2>&1 || true
 		fi
