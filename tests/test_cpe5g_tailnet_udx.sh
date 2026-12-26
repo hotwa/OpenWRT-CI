@@ -317,4 +317,14 @@ if run_worker "$d" 2>/dev/null; then echo "FAIL: 18 should fail on invalid JSON"
 assert_status "$d" error invalid-serve-json
 ! grep -Fq 'serve --bg' "$d/calls.log"
 
+# Build gate regression: WRT-CORE.yml must ignore comment lines while still rejecting real reset/--funnel code.
+grep -Fq "grep -v '^[[:space:]]*#'" "$ROOT_DIR/.github/workflows/WRT-CORE.yml" || {
+  echo "FAIL: WRT-CORE.yml cpe5g-tailnet-udx forbidden-cmd grep must ignore comment lines" >&2
+  exit 1
+}
+if grep -v '^[[:space:]]*#' "$ROOT_DIR/Scripts/cpe5g-tailnet-udx/worker.sh" | grep -Eq 'tailscale[[:space:]]+serve[[:space:]]+reset|--funnel'; then
+  echo "FAIL: executable code in worker.sh contains forbidden serve reset or --funnel" >&2
+  exit 1
+fi
+
 echo "PASS: test_cpe5g_tailnet_udx.sh (all 18 scenarios + build gates)"

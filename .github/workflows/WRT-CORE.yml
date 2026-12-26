@@ -811,7 +811,7 @@ jobs:
               grep -Fq "START=99" "$GITHUB_WORKSPACE/wrt/files/etc/init.d/cpe5g-tailnet-udx" || { echo "ERROR: cpe5g-tailnet-udx must use START=99" >&2; exit 1; }
               grep -Fq "option enabled '1'" "$GITHUB_WORKSPACE/wrt/files/etc/config/cpe5g_tailnet_udx" || { echo "ERROR: cpe5g-tailnet-udx default enabled must be 1" >&2; exit 1; }
               grep -Fq "option expected_hostname '${WRT_HEADSCALE_HOSTNAME}'" "$GITHUB_WORKSPACE/wrt/files/etc/config/cpe5g_tailnet_udx" || { echo "ERROR: cpe5g-tailnet-udx expected_hostname mismatch" >&2; exit 1; }
-              if grep -Eq 'tailscale[[:space:]]+serve[[:space:]]+reset|--funnel' "$GITHUB_WORKSPACE/wrt/files/usr/libexec/cpe5g-tailnet-udx"; then
+              if grep -v '^[[:space:]]*#' "$GITHUB_WORKSPACE/wrt/files/usr/libexec/cpe5g-tailnet-udx" | grep -Eq 'tailscale[[:space:]]+serve[[:space:]]+reset|--funnel'; then
                 echo "ERROR: forbidden tailscale serve reset or funnel found in cpe5g-tailnet-udx" >&2
                 exit 1
               fi
