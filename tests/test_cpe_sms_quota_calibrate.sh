@@ -53,13 +53,16 @@ run_sms --dry-run | grep -Fq '"dry_run":true'
 
 # 2. Real multiline Hubei Telecom 10001 SMS -> sms_id integer + carrier-guard.json written
 out="$(MOCK_SMS_MODE=traffic run_sms --parse-latest)"
-[ "$(jq -r '.sms_id' <<<"$out")" = "64" ]
-[ "$(jq -r '.total_gb' <<<"$out")" = "94.29" ]
-[ "$(jq -r '.carryover_gb' <<<"$out")" = "31.29" ]
-[ "$(jq -r '.used_gb' <<<"$out")" = "72.94" ]
-[ "$(jq -r '.remaining_gb' <<<"$out")" = "21.35" ]
-[ "$(jq -r '.buffer_gb' <<<"$out")" = "2" ]
-[ "$(jq -r '.carrier_blocked' <<<"$out")" = "false" ]
+# Use jq numeric comparisons (jq 1.6 emits "2" while jq 1.7 emits "2.0" for JSON 2.0).
+jq -e '
+  .sms_id == 64 and
+  .total_gb == 94.29 and
+  .carryover_gb == 31.29 and
+  .used_gb == 72.94 and
+  .remaining_gb == 21.35 and
+  .buffer_gb == 2 and
+  .carrier_blocked == false
+' <<<"$out" >/dev/null
 [ "$(stat -c '%a' "$TMP/quota/carrier-guard.json")" = "600" ]
 [ "$(jq -r '.enabled' "$TMP/quota/carrier-guard.json")" = "true" ]
 [ "$(jq -r '.anchor_local_used' "$TMP/quota/carrier-guard.json")" = "5162875853" ]
