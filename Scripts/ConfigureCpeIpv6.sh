@@ -10,7 +10,7 @@ case "$ENABLE" in true|false) ;; *) exit 1;; esac
 SOURCE="$(CDPATH= cd -- "$(dirname "$0")/cpe5g-ipv6" && pwd)"
 mkdir -p "$FILES/usr/libexec/cpe5g-ipv6" "$FILES/usr/share/cpe5g-origin" "$FILES/lib/netifd/proto" "$FILES/lib/upgrade/keep.d" "$FILES/usr/sbin" "$FILES/etc/init.d" "$FILES/etc/uci-defaults" "$FILES/etc/config" "$FILES/etc/cpe5g" "$FILES/www/luci-static/resources/protocol"
 for module in adb model probe worker audit-bootstrap usb-tether-heal quota-logger quota-ledger local-failover public-access select-origin-ipv6 lucky-origin deploy-origin-certificate restore-lucky-private reconcile-lucky-managed api-service-registry; do cp "$SOURCE/$module.mjs" "$FILES/usr/libexec/cpe5g-ipv6/$module.mjs"; done
-for command in select-origin-ipv6 deploy-origin-certificate usb-adb-shell.py telecom-quota-calibrate.sh; do
+for command in select-origin-ipv6 deploy-origin-certificate usb-adb-shell.py telecom-quota-calibrate.sh quota-monthly-reset.sh sms-quota-calibrate.sh; do
  cp "$SOURCE/$command" "$FILES/usr/libexec/cpe5g-ipv6/$command"
  chmod 755 "$FILES/usr/libexec/cpe5g-ipv6/$command"
 done
@@ -168,6 +168,15 @@ cat > "$FILES/etc/uci-defaults/93-cpe-5g-ipv6" <<'EOF'
 /etc/init.d/cpe5g-ipv6-reconcile start
 /etc/init.d/cpe5g-lucky-origin enable
 /etc/init.d/cpe5g-lucky-origin start
+# Ensure managed CPE monthly quota reset & adaptive 10001 SMS calibration cron
+# entries survive keep-config sysupgrade (scripts themselves live in /rom).
+if [ -x /usr/libexec/cpe5g-ipv6/quota-monthly-reset.sh ]; then
+ ln -sfn /usr/libexec/cpe5g-ipv6/quota-monthly-reset.sh /usr/libexec/cpe5g-ipv6/quota-monthly-reset
+ (crontab -l 2>/dev/null | grep -v '# managed-cpe-quota-monthly'; echo '5 0 1 * * /usr/libexec/cpe5g-ipv6/quota-monthly-reset # managed-cpe-quota-monthly') | crontab -
+fi
+if [ -x /usr/libexec/cpe5g-ipv6/sms-quota-calibrate.sh ]; then
+ (crontab -l 2>/dev/null | grep -v '# managed-cpe-sms-calibrate'; echo '15 */6 * * * /usr/libexec/cpe5g-ipv6/sms-quota-calibrate.sh >/dev/null 2>&1 # managed-cpe-sms-calibrate') | crontab -
+fi
 exit 0
 EOF
 chmod 755 "$FILES/usr/libexec/cpe5g-lucky-origin-start" "$FILES/etc/init.d/cpe5g-lucky-origin" "$FILES/etc/init.d/cpe6-route-audit-bootstrap" "$FILES/lib/netifd/proto/cpe6.sh" "$FILES/usr/libexec/cpe5g-ipv6-reconcile" "$FILES/usr/sbin/cpe5g-ipv6" "$FILES/etc/init.d/cpe5g-ipv6-reconcile" "$FILES/etc/uci-defaults/93-cpe-5g-ipv6"
