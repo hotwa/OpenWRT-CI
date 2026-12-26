@@ -24,12 +24,20 @@ resolve_cnb_trigger() {
       TARGET="ss01-12,cs02-11"
       RUN_ID_VAR="MESH_BUILD_RUN_ID"
       ;;
+    mesh_ss01)
+      TARGET="ss01-12"
+      RUN_ID_VAR="MESH_BUILD_RUN_ID"
+      ;;
+    mesh_cs02)
+      TARGET="cs02-11"
+      RUN_ID_VAR="MESH_BUILD_RUN_ID"
+      ;;
     cpe5g)
       TARGET="cpe-5g-s13"
       RUN_ID_VAR="CPE5G_BUILD_RUN_ID"
       ;;
     *)
-      die "Unsupported BUILD_FAMILY: ${family} (expected: cs07, mesh, or cpe5g)"
+      die "Unsupported BUILD_FAMILY: ${family} (expected: cs07, mesh, mesh_ss01, mesh_cs02, or cpe5g)"
       ;;
   esac
 
@@ -109,7 +117,7 @@ main() {
 
   [ -n "$repo" ] || die "CNB_REPO must not be empty"
   [ -n "$api_base" ] || die "CNB_API_BASE must not be empty"
-  [ -n "$family" ] || die "BUILD_FAMILY is required (cs07, mesh, or cpe5g)"
+  [ -n "$family" ] || die "BUILD_FAMILY is required (cs07, mesh, mesh_ss01, mesh_cs02, or cpe5g)"
   [[ "$run_id" =~ ^[0-9]+$ ]] || die "BUILD_RUN_ID must be numeric (got: ${run_id})"
 
   resolve_cnb_trigger "$family" "$policy"

@@ -156,7 +156,11 @@ jobs:
 
   notify_cnb_cd:
     needs: [re_ss_01, re_cs_02]
-    if: success() && github.ref == 'refs/heads/main' && needs.re_ss_01.result == 'success' && needs.re_cs_02.result == 'success'
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      ((needs.re_ss_01.result == 'success' && needs.re_cs_02.result == 'success') ||
+       (needs.re_ss_01.result == 'success' && needs.re_cs_02.result == 'skipped') ||
+       (needs.re_ss_01.result == 'skipped' && needs.re_cs_02.result == 'success'))
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -170,7 +174,20 @@ jobs:
         env:
           CNB_API_TOKEN: ${{ secrets.CNB_API_TOKEN }}
           CNB_AUTO_CD_POLICY: ${{ vars.CNB_AUTO_CD_POLICY || 'canary' }}
-          BUILD_FAMILY: mesh
+          SS01_RESULT: ${{ needs.re_ss_01.result }}
+          CS02_RESULT: ${{ needs.re_cs_02.result }}
           BUILD_RUN_ID: ${{ github.run_id }}
           BUILD_HEAD_SHA: ${{ github.sha }}
-        run: bash Scripts/github_notify_cnb_cd.sh
+        run: |
+          if [ "$SS01_RESULT" = "success" ] && [ "$CS02_RESULT" = "success" ]; then
+            BUILD_FAMILY=mesh
+          elif [ "$SS01_RESULT" = "success" ]; then
+            BUILD_FAMILY=mesh_ss01
+          elif [ "$CS02_RESULT" = "success" ]; then
+            BUILD_FAMILY=mesh_cs02
+          else
+            echo "::notice::No RE-Mesh target succeeded (ss01=${SS01_RESULT}, cs02=${CS02_RESULT}); skipping CNB CD trigger."
+            exit 0
+          fi
+          export BUILD_FAMILY
+          bash Scripts/github_notify_cnb_cd.sh

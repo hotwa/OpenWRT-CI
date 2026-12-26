@@ -134,6 +134,25 @@ classify_changed_files 'Config/IPQ60XX-RE-CS-02.txt'
   echo "CS-02 config change must dispatch only cs02" >&2
   exit 1
 }
+classify_changed_files $'package/picoclaw/Makefile\npackage/picoclaw/patches/010-wait-for-cli-summaries.patch'
+[ "$DISPATCH_CS07" = 0 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 1 ] && [ "$DISPATCH_CPE5G" = 0 ] || {
+  echo "CS-02-only package change (picoclaw) must dispatch only cs02" >&2
+  exit 1
+}
+classify_changed_files 'package/acp-mcpd/Makefile'
+[ "$DISPATCH_CS07" = 0 ] && [ "$DISPATCH_SS01" = 0 ] && [ "$DISPATCH_CS02" = 1 ] && [ "$DISPATCH_CPE5G" = 0 ] || {
+  echo "CS-02-only package change (acp-mcpd) must dispatch only cs02" >&2
+  exit 1
+}
+classify_changed_files 'package/openwrt-mcp/Makefile'
+[ "$DISPATCH_CS07" = 1 ] && [ "$DISPATCH_SS01" = 1 ] && [ "$DISPATCH_CS02" = 1 ] && [ "$DISPATCH_CPE5G" = 0 ] || {
+  echo "Shared package change (openwrt-mcp) must dispatch cs07, ss01, and cs02" >&2
+  exit 1
+}
+grep -Fq 'WAN_PROTOCOL=dhcp' "$ROOT_DIR/Scripts/cnb_sync_and_dispatch_github.sh" || {
+  echo "cnb_sync_and_dispatch_github.sh must dispatch CPE-5G with WAN_PROTOCOL=dhcp default" >&2
+  exit 1
+}
 classify_changed_files 'Config/GENERAL.txt'
 [ "$DISPATCH_CS07" = 1 ] && [ "$DISPATCH_SS01" = 1 ] && [ "$DISPATCH_CS02" = 1 ] && [ "$DISPATCH_CPE5G" = 0 ] || {
   echo "GENERAL.txt change must dispatch all 3 targets" >&2

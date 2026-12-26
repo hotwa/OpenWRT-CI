@@ -143,11 +143,21 @@ assert_no_token_leak "$out" "canary-mesh"
 assert_request "api_trigger_cd_preflight" "ss01-12,cs02-11" "MESH_BUILD_RUN_ID" "1002" "" "canary-mesh"
 
 reset_mock
+out="$(CNB_API_TOKEN="$SECRET_TOKEN" CNB_AUTO_CD_POLICY="canary" BUILD_FAMILY="mesh_cs02" BUILD_RUN_ID="1004" run_notify 2>&1)"
+assert_no_token_leak "$out" "canary-mesh-cs02"
+assert_request "api_trigger_cd_preflight" "cs02-11" "MESH_BUILD_RUN_ID" "1004" "" "canary-mesh-cs02"
+
+reset_mock
+out="$(CNB_API_TOKEN="$SECRET_TOKEN" CNB_AUTO_CD_POLICY="canary" BUILD_FAMILY="mesh_ss01" BUILD_RUN_ID="1005" run_notify 2>&1)"
+assert_no_token_leak "$out" "canary-mesh-ss01"
+assert_request "api_trigger_cd_preflight" "ss01-12" "MESH_BUILD_RUN_ID" "1005" "" "canary-mesh-ss01"
+
+reset_mock
 out="$(CNB_API_TOKEN="$SECRET_TOKEN" CNB_AUTO_CD_POLICY="canary" BUILD_FAMILY="cpe5g" BUILD_RUN_ID="1003" run_notify 2>&1)"
 assert_no_token_leak "$out" "canary-cpe5g"
 assert_request "api_trigger_cd_preflight" "cpe-5g-s13" "CPE5G_BUILD_RUN_ID" "1003" "" "canary-cpe5g"
 
-# 3. Policy all: cs07, mesh, cpe5g all deploy with CONFIRM_FLASH.
+# 3. Policy all: cs07, mesh, mesh_ss01, mesh_cs02, cpe5g all deploy with CONFIRM_FLASH.
 reset_mock
 out="$(CNB_API_TOKEN="$SECRET_TOKEN" CNB_AUTO_CD_POLICY="all" BUILD_FAMILY="cs07" BUILD_RUN_ID="2001" run_notify 2>&1)"
 assert_no_token_leak "$out" "all-cs07"
@@ -157,6 +167,16 @@ reset_mock
 out="$(CNB_API_TOKEN="$SECRET_TOKEN" CNB_AUTO_CD_POLICY="all" BUILD_FAMILY="mesh" BUILD_RUN_ID="2002" run_notify 2>&1)"
 assert_no_token_leak "$out" "all-mesh"
 assert_request "api_trigger_cd_deploy" "ss01-12,cs02-11" "MESH_BUILD_RUN_ID" "2002" "FLASH-APPROVED" "all-mesh"
+
+reset_mock
+out="$(CNB_API_TOKEN="$SECRET_TOKEN" CNB_AUTO_CD_POLICY="all" BUILD_FAMILY="mesh_cs02" BUILD_RUN_ID="2004" run_notify 2>&1)"
+assert_no_token_leak "$out" "all-mesh-cs02"
+assert_request "api_trigger_cd_deploy" "cs02-11" "MESH_BUILD_RUN_ID" "2004" "FLASH-APPROVED" "all-mesh-cs02"
+
+reset_mock
+out="$(CNB_API_TOKEN="$SECRET_TOKEN" CNB_AUTO_CD_POLICY="all" BUILD_FAMILY="mesh_ss01" BUILD_RUN_ID="2005" run_notify 2>&1)"
+assert_no_token_leak "$out" "all-mesh-ss01"
+assert_request "api_trigger_cd_deploy" "ss01-12" "MESH_BUILD_RUN_ID" "2005" "FLASH-APPROVED" "all-mesh-ss01"
 
 reset_mock
 out="$(CNB_API_TOKEN="$SECRET_TOKEN" CNB_AUTO_CD_POLICY="all" BUILD_FAMILY="cpe5g" BUILD_RUN_ID="2003" run_notify 2>&1)"

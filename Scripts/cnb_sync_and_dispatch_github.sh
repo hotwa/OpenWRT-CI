@@ -72,14 +72,14 @@ classify_changed_files() {
       Config/IPQ60XX-RE-SS-01.txt)
         DISPATCH_SS01=1
         ;;
-      Config/IPQ60XX-RE-CS-02.txt|Scripts/office-re-cs-02/*)
+      Config/IPQ60XX-RE-CS-02.txt|Scripts/office-re-cs-02/*|package/picoclaw/*|package/luci-app-picoclaw/*|package/omp-runtime/*|package/acp-mcpd/*)
         DISPATCH_CS02=1
         ;;
       .github/workflows/RE-Mesh-BUILD.yml)
         DISPATCH_SS01=1
         DISPATCH_CS02=1
         ;;
-      Config/GENERAL.txt|Config/*.txt|Scripts/*|files/*|feeds/*|patches/*|.github/workflows/WRT-CORE.yml)
+      Config/GENERAL.txt|Config/*.txt|Scripts/*|files/*|feeds/*|patches/*|package/*|.github/workflows/WRT-CORE.yml)
         DISPATCH_CS07=1
         DISPATCH_SS01=1
         DISPATCH_CS02=1
@@ -145,7 +145,7 @@ EOF
   if [ "$DISPATCH_CPE5G" -eq 1 ]; then
     echo "Dispatching CPE-5G.yml..."
     gh workflow run CPE-5G.yml --repo "$GITHUB_REPO" --ref main \
-      -f BUILD_BASELINE_A=false -f WAN_PROTOCOL=pppoe -f TEST=false -f DEBUG_SSH=false
+      -f BUILD_BASELINE_A=false -f WAN_PROTOCOL=dhcp -f TEST=false -f DEBUG_SSH=false
   fi
   if [ "$DISPATCH_CS07" -eq 0 ] && [ "$DISPATCH_SS01" -eq 0 ] && [ "$DISPATCH_CS02" -eq 0 ] && [ "$DISPATCH_CPE5G" -eq 0 ]; then
     echo "No firmware build workflow triggered for this commit."
