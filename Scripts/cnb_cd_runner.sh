@@ -29,11 +29,16 @@ send_cd_alert() {
   fi
   if [ "$fmt" = "ntfy" ]; then
     local prio="default" tag="white_check_mark"
+    local -a auth_args=()
     if [ "$level" = "error" ]; then
       prio="high"
       tag="rotating_light"
     fi
+    if [ -n "${CD_ALERT_TOKEN:-}" ]; then
+      auth_args=(-H "Authorization: Bearer ${CD_ALERT_TOKEN}")
+    fi
     curl -fsS --max-time 10 \
+      "${auth_args[@]}" \
       -H "Title: ${title}" \
       -H "Priority: ${prio}" \
       -H "Tags: ${tag}" \

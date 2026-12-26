@@ -215,9 +215,11 @@ MOCK_ALERT_LOG="$ALERT_TMP/calls.log"
 # Unset webhook -> no call
 (PATH="$ALERT_TMP/bin:$PATH" MOCK_ALERT_LOG="$MOCK_ALERT_LOG" CD_ALERT_WEBHOOK_URL="" send_cd_alert error "title" "body")
 [ ! -e "$MOCK_ALERT_LOG" ] || { echo "alert must not invoke curl when URL is empty" >&2; exit 1; }
-# ntfy endpoint -> sends Title/Priority headers
-(PATH="$ALERT_TMP/bin:$PATH" MOCK_ALERT_LOG="$MOCK_ALERT_LOG" CD_ALERT_WEBHOOK_URL="https://ntfy.example/openwrt-cd" send_cd_alert error "CD fail" "target=cs07-10")
+# ntfy endpoint -> sends Title/Priority/Authorization headers
+: > "$MOCK_ALERT_LOG"
+(PATH="$ALERT_TMP/bin:$PATH" MOCK_ALERT_LOG="$MOCK_ALERT_LOG" CD_ALERT_WEBHOOK_URL="https://ntfy.example/openwrt-cd" CD_ALERT_TOKEN="ntfy-test-bearer" send_cd_alert error "CD fail" "target=cs07-10")
 grep -Fq 'Priority: high' "$MOCK_ALERT_LOG" || { echo "ntfy alert missing high priority" >&2; exit 1; }
+grep -Fq 'Authorization: Bearer ntfy-test-bearer' "$MOCK_ALERT_LOG" || { echo "ntfy alert missing Bearer auth header" >&2; exit 1; }
 grep -Fq 'https://ntfy.example/openwrt-cd' "$MOCK_ALERT_LOG" || { echo "ntfy alert missing URL" >&2; exit 1; }
 # JSON webhook -> sends JSON payload
 : > "$MOCK_ALERT_LOG"

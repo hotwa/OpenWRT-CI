@@ -37,9 +37,10 @@ FIRMWARE_CD_SSH_PRIVATE_KEY: |
   <openwrt_firmware_cd_ed25519 私钥全文>
 FIRMWARE_CD_KNOWN_HOSTS: |
   <同时收录四台路由器 FQDN 的 Tailscale SSH Host Key 与 Dropbear Host Key 公钥行>
-# 可选告警（推荐指向自建 ntfy 或企业微信/飞书机器人 Webhook；未填写时静默跳过）
-# CD_ALERT_WEBHOOK_URL: "https://ntfy.example/openwrt-cd"
-# CD_ALERT_FORMAT: "auto"           # auto | ntfy | json
+# 可选告警（推荐指向自建 ntfy https://notify.jmsu.top/<topic>；deny-all 模式必须配 write-only CD_ALERT_TOKEN）
+# CD_ALERT_WEBHOOK_URL: "https://notify.jmsu.top/nikki-sub-7ies2y0b"
+# CD_ALERT_TOKEN: "<ntfy write-only token>"
+# CD_ALERT_FORMAT: "auto"           # auto | ntfy | wecom | json
 # CD_ALERT_ON_SUCCESS: "false"      # true 时升级成功也推送通知（默认仅失败/熔断告警）
 ```
 
