@@ -28,3 +28,5 @@ package/*/files/etc/config/* text eol=lf
 package/*/files/etc/hotplug.d/*/* text eol=lf
 package/*/files/etc/init.d/* text eol=lf
 package/*/files/usr/bin/* text eol=lf
+# Unified diff context prefixes precede Go tabs and blank lines.
+package/picoclaw/patches/*.patch text eol=lf whitespace=-space-before-tab,-blank-at-eol

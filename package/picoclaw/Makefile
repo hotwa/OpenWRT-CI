@@ -1,21 +1,19 @@
 include $(TOPDIR)/rules.mk
 
-# PicoClaw is a prebuilt static Go binary.  Keep the version, commit and
-# tarball SHA-256 pinned: firmware builds must be reproducible and must never
-# fetch a floating release during compilation.
+# Build from the pinned source so OpenWrt applies the CLI summary patch.
 PKG_NAME:=picoclaw
 PKG_VERSION:=0.3.1
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_SOURCE_VERSION:=2cf030d2fd3b871d7ec17e3be34c24688aac76da
-PKG_SOURCE:=picoclaw_Linux_arm64.tar.gz
-PKG_SOURCE_URL:=https://github.com/sipeed/picoclaw/releases/download/v$(PKG_VERSION)/
-PKG_HASH:=e78ab0de05d000698ff8b32458e71cb3134e52e9eaf540e3323a72e9914de060
+PKG_SOURCE:=$(PKG_SOURCE_VERSION).tar.gz
+PKG_SOURCE_URL:=https://github.com/sipeed/picoclaw/archive
+PKG_HASH:=336379d9fde7c629ee843e53a68fd0cfd0a9bbb9f26f7fa3e437d526280cb7e0
 PKG_LICENSE:=MIT
 PKG_LICENSE_FILES:=LICENSE
 PKG_MAINTAINER:=OpenWRT-CI fleet maintainers
 PKGARCH:=aarch64_cortex-a53
 
-PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_VERSION)
+PKG_BUILD_DIR:=$(BUILD_DIR)/$(PKG_NAME)-$(PKG_SOURCE_VERSION)
 RSTRIP:=:
 
 include $(INCLUDE_DIR)/package.mk
@@ -29,7 +27,7 @@ define Package/picoclaw
 endef
 
 define Package/picoclaw/description
-  PicoClaw v0.3.1 pinned upstream release.  Installs only the static
+  PicoClaw built from pinned source.  Installs only the static
   /usr/bin/picoclaw gateway binary; the launcher binary and bundled archive
   contents are intentionally not installed.  Mutable state lives under
   /data/agents/picoclaw and the procd service runs as the unprivileged
@@ -41,14 +39,16 @@ define Package/picoclaw/conffiles
 /etc/config/picoclaw
 endef
 
-define Build/Prepare
-	rm -rf $(PKG_BUILD_DIR)
-	mkdir -p $(PKG_BUILD_DIR)
-	$(TAR) -xzf $(DL_DIR)/$(PKG_SOURCE) -C $(PKG_BUILD_DIR)
-endef
+PICO_CONFIG:=github.com/sipeed/picoclaw/pkg/config
 
 define Build/Compile
-	true
+	grep -Fq 'defer agentLoop.WaitForSummaries()' $(PKG_BUILD_DIR)/cmd/picoclaw/internal/agent/helpers.go
+	cd $(PKG_BUILD_DIR) && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 \
+		go build -mod=readonly -trimpath -buildvcs=false -tags goolm,stdjson \
+		-ldflags "-s -w -X $(PICO_CONFIG).Version=$(PKG_VERSION) \
+			-X $(PICO_CONFIG).GitCommit=$(shell printf '%.8s' '$(PKG_SOURCE_VERSION)')-wait1 \
+			-X $(PICO_CONFIG).GoVersion=$$$$(go env GOVERSION)" \
+		-o picoclaw ./cmd/picoclaw
 endef
 
 define Package/picoclaw/install

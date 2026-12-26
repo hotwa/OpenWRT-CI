@@ -1,0 +1,78 @@
+diff --git a/cmd/picoclaw/internal/agent/helpers.go b/cmd/picoclaw/internal/agent/helpers.go
+index e22e194..85a245d 100644
+--- a/cmd/picoclaw/internal/agent/helpers.go
++++ b/cmd/picoclaw/internal/agent/helpers.go
+@@ -53,6 +53,7 @@ func agentCmd(message, sessionKey, model string, debug bool) error {
+ 	defer msgBus.Close()
+ 	agentLoop := agent.NewAgentLoop(cfg, msgBus, provider)
+ 	defer agentLoop.Close()
++	defer agentLoop.WaitForSummaries()
+ 
+ 	// Print agent startup info (only for interactive mode)
+ 	startupInfo := agentLoop.GetStartupInfo()
+diff --git a/pkg/agent/context_legacy.go b/pkg/agent/context_legacy.go
+index 908c3d8..119c3f1 100644
+--- a/pkg/agent/context_legacy.go
++++ b/pkg/agent/context_legacy.go
+@@ -16,8 +16,9 @@ import (
+ // as a ContextManager implementation. It is the default when no other
+ // ContextManager is configured.
+ type legacyContextManager struct {
+-	al          *AgentLoop
+-	summarizing sync.Map // dedup for async Compact (post-turn)
++	al               *AgentLoop
++	pendingSummaries sync.WaitGroup
++	summarizing      sync.Map // dedup for async Compact (post-turn)
+ }
+ 
+ func (m *legacyContextManager) Assemble(_ context.Context, req *AssembleRequest) (*AssembleResponse, error) {
+@@ -72,6 +73,14 @@ func (m *legacyContextManager) Clear(_ context.Context, sessionKey string) error
+ 	return agent.Sessions.Save(sessionKey)
+ }
+ 
++// WaitForSummaries lets the CLI drain post-turn work before closing its session store.
++// Call after the last ProcessDirect has returned.
++func (al *AgentLoop) WaitForSummaries() {
++	if m, ok := al.contextManager.(*legacyContextManager); ok {
++		m.pendingSummaries.Wait()
++	}
++}
++
+ // maybeSummarize triggers summarization if the session history exceeds thresholds.
+ // It runs asynchronously in a goroutine.
+ func (m *legacyContextManager) maybeSummarize(sessionKey string) {
+@@ -87,7 +96,7 @@ func (m *legacyContextManager) maybeSummarize(sessionKey string) {
+ 	if len(newHistory) > agent.SummarizeMessageThreshold || tokenEstimate > threshold {
+ 		summarizeKey := agent.ID + ":" + sessionKey
+ 		if _, loading := m.summarizing.LoadOrStore(summarizeKey, true); !loading {
+-			go func() {
++			m.pendingSummaries.Go(func() {
+ 				defer m.summarizing.Delete(summarizeKey)
+ 				defer func() {
+ 					if r := recover(); r != nil {
+@@ -99,7 +108,7 @@ func (m *legacyContextManager) maybeSummarize(sessionKey string) {
+ 				}()
+ 				logger.Debug("Memory threshold reached. Optimizing conversation history...")
+ 				m.summarizeSession(agent, sessionKey)
+-			}()
++			})
+ 		}
+ 	}
+ }
+@@ -220,8 +229,14 @@ func (m *legacyContextManager) summarizeSession(agent *AgentInstance, sessionKey
+ 		part1 := validMessages[:mid]
+ 		part2 := validMessages[mid:]
+ 
+-		s1, _ := m.summarizeBatch(ctx, agent, part1, "")
+-		s2, _ := m.summarizeBatch(ctx, agent, part2, "")
++		s1, err := m.summarizeBatch(ctx, agent, part1, summary)
++		if err != nil || strings.TrimSpace(s1) == "" {
++			return
++		}
++		s2, err := m.summarizeBatch(ctx, agent, part2, "")
++		if err != nil || strings.TrimSpace(s2) == "" {
++			return
++		}
+ 
+ 		mergePrompt := fmt.Sprintf(
+ 			"Merge these two conversation summaries into one cohesive summary:\n\n1: %s\n\n2: %s",

@@ -50,9 +50,9 @@ jobs:
       - name: Install host check dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends             lua5.1 luac5.1 jq curl patch tar zstd build-essential             libncurses-dev zlib1g-dev gawk git gettext libssl-dev             xsltproc rsync wget unzip python3 file
+          sudo apt-get install -y --no-install-recommends             lua5.1 jq curl patch tar zstd build-essential             libncurses-dev zlib1g-dev gawk git gettext libssl-dev             xsltproc rsync wget unzip python3 file
 
-      - name: Setup Go 1.26.x for openwrt-mcp tests
+      - name: Setup Go 1.26.x for PicoClaw and openwrt-mcp tests
         uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
@@ -99,7 +99,7 @@ jobs:
               return m.group(1).strip() if m else ""
 
           specs = [
-              ("picoclaw", "sipeed/picoclaw", "release_asset", "package/picoclaw/Makefile", "picoclaw_Linux_arm64.tar.gz"),
+              ("picoclaw", "sipeed/picoclaw", "commit_tarball", "package/picoclaw/Makefile", None),
               ("luci-app-picoclaw", "GennKann/luci-app-picoclaw", "tag_tarball", "package/luci-app-picoclaw/Makefile", None),
               ("openwrt-mcp", "GlassOnTin/openwrt-mcp", "tag_tarball", "package/openwrt-mcp/Makefile", None),
               ("omp-runtime", "can1357/oh-my-pi", "release_asset_hash_only", "package/omp-runtime/Makefile", "omp-linux-musl-arm64"),
@@ -125,7 +125,9 @@ jobs:
                   new_commit = tag_obj["object"]["sha"]
               else:
                   new_commit = obj["sha"]
-              if mode in ("release_asset", "release_asset_hash_only"):
+              if mode == "commit_tarball":
+                  url = f"https://github.com/{repo}/archive/{new_commit}.tar.gz"
+              elif mode == "release_asset_hash_only":
                   url = f"https://github.com/{repo}/releases/download/{tag}/{asset_name}"
               else:
                   url = f"https://github.com/{repo}/archive/refs/tags/{tag}.tar.gz"
@@ -167,7 +169,7 @@ jobs:
           work = Path(os.environ["RUNNER_TEMP"]) / "ai-pkg-candidates"
           manifest = json.loads((work / "manifest.json").read_text())
 
-          for name in ("luci-app-picoclaw", "openwrt-mcp"):
+          for name in ("picoclaw", "luci-app-picoclaw", "openwrt-mcp"):
               info = manifest["packages"][name]
               patch_dir = Path(f"package/{name}/patches")
               patches = sorted(patch_dir.glob("*.patch"))
@@ -175,8 +177,15 @@ jobs:
                   subprocess.run(["tar", "-xzf", info["tarball"], "-C", td], check=True)
                   root = next(Path(td).iterdir())
                   for patch in patches:
-                      subprocess.run(["patch", "-p1", "-i", str(patch.resolve())], cwd=root, check=True)
-                  if name == "luci-app-picoclaw":
+                      flags = ["--batch", "--fuzz=0"] if name == "picoclaw" else []
+                      subprocess.run(["patch", "-p1", *flags, "-i", str(patch.resolve())], cwd=root, check=True)
+                  if name == "picoclaw":
+                      binary = Path(td) / "picoclaw-test"
+                      subprocess.run(["go", "build", "-mod=readonly", "-tags", "goolm,stdjson",
+                                      "-o", str(binary), "./cmd/picoclaw"], cwd=root,
+                                     env={**os.environ, "CGO_ENABLED": "0"}, check=True)
+                      subprocess.run(["python3", "tests/test_picoclaw_summary_wait.py", str(binary)], check=True)
+                  elif name == "luci-app-picoclaw":
                       subprocess.run(["luac5.1", "-p", str(root / "luci/controller/picoclaw.lua")], check=True)
                   elif name == "openwrt-mcp":
                       subprocess.run(["go", "test", "./..."], cwd=root, check=True)

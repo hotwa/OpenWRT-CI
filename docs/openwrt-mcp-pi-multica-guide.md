@@ -129,6 +129,13 @@ curl -fsS -X POST http://127.0.0.1:8730/mcp \
 
 ## 7. 自动化配置、UID 与 `omp-runtime` 说明
 
+### CS02 固件中的 PicoClaw 摘要与 LuCI 等待时间
+
+- 从 0.3.1-r2 起，构建机使用 Go 1.26，按 Makefile 固定的提交和 SHA-256 下载源码。OpenWrt 在准备阶段应用 `package/picoclaw/patches/010-wait-for-cli-summaries.patch`，随后编译静态 ARM64 程序。首次构建需要能够下载 go.sum 校验的模块。
+- CLI 退出前等待本轮已触发的自动摘要写入会话。没有触发摘要时直接退出。LuCI 使用同包的 `/usr/libexec/picoclaw-chat-worker`，默认超时 255 秒，可用 `PICOCLAW_CHAT_TIMEOUT` 覆盖。摘要阈值仍由设备的 `/data` 配置决定。
+- 升级后检查 `/rom/usr/bin/picoclaw version` 和 `/usr/bin/picoclaw version` 均带 `-wait1`，并比对 ROM 与运行中的 worker。二者有差异时先核对 overlay 中的旧覆盖文件。
+- 候选更新会重放补丁，并运行 `python3 tests/test_picoclaw_summary_wait.py /path/to/native/picoclaw`。第二个可选参数是解包后的 worker 路径。测试使用临时会话和本地延迟响应，覆盖普通对话、分段摘要、合并及下轮读取。
+
 ### PicoClaw 持久化与 Magpie 自动同步
 - 运行账户默认 UID/GID 为 **`65530`**（避免与 Magpie 容器 `nonroot` `65532` 冲突）。
 - `sysupgrade -c` 会保留旧 overlay 的 `/etc/passwd`、`/etc/group`；`picoclaw-prepare` 启动时若发现旧的 `65532` 账户，会自动改写为 `65530` 并递归改属主 `/data/agents/picoclaw`（幂等，仅迁移一次）。手工迁移等价于：
