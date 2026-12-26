@@ -574,15 +574,24 @@ create_verified_remote_backup() {
 	fi
 	new_short="${expected_commit:0:12}"
 	backup_tar="/data/backup/sysupgrade-pre-${old_short}-to-${new_short}.tar.gz"
-	remote_exec "$ssh_config" "$fqdn" "BACKUP_TAR='$backup_tar' sh -s" <<'REMOTE_EOF'
+	remote_exec "$ssh_config" "$fqdn" "BACKUP_TAR='$backup_tar' sh -s" <<'REMOTE_EOF' || return 1
 set -eu
 mkdir -p /data/backup
-if sysupgrade -l | grep -Eq '^/?data/'; then
-	echo "keep list contains /data entries; refusing backup" >&2
-	exit 1
-fi
 rm -f "$BACKUP_TAR"
-sysupgrade -b "$BACKUP_TAR"
+if sysupgrade -l | grep -Eq '^/?data/'; then
+	# Devices such as CPE-5G intentionally list /data/lucky and /data/cpe5g-quota
+	# in keep.d. Filter /data/ out of the config tarball so persistent eMMC /data
+	# is never duplicated or overwritten during sysupgrade -f.
+	filtered_list="/tmp/fw-cd-filtered.$$"
+	trap 'rm -f "$filtered_list"' EXIT
+	sysupgrade -l | grep -Ev '^/?data/' | LC_ALL=C sort -u >"$filtered_list"
+	[ -s "$filtered_list" ] || { echo "filtered keep list is empty" >&2; exit 1; }
+	tar -czf "$BACKUP_TAR" -T "$filtered_list"
+	rm -f "$filtered_list"
+	trap - EXIT
+else
+	sysupgrade -b "$BACKUP_TAR"
+fi
 [ -s "$BACKUP_TAR" ] || { echo "backup archive is empty: $BACKUP_TAR" >&2; exit 1; }
 gzip -t "$BACKUP_TAR" || { echo "backup archive failed gzip integrity check: $BACKUP_TAR" >&2; exit 1; }
 list_file="/tmp/fw-cd-backup.$$"

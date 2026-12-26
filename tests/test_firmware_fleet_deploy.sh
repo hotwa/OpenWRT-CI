@@ -72,6 +72,8 @@ upgrade_line="$(grep -nF "exec sysupgrade -f '\$backup_tar' '\$verified_path'" "
 grep -Fq 'verified tmp image checksum mismatch' "$SCRIPT"
 grep -Fq 'cpe5g-lucky-origin cpe6-route-audit-bootstrap edge-guard-cellular-keepalive cpe-esa-origin lucky haproxy' "$SCRIPT"
 grep -Fq 'sysupgrade -b "$BACKUP_TAR"' "$SCRIPT"
+grep -Fq "sysupgrade -l | grep -Ev '^/?data/'" "$SCRIPT"
+grep -Fq '|| return 1' "$SCRIPT"
 grep -Fq "nohup sh -c \\\"sleep 2; exec sysupgrade -f '\$backup_tar' '\$verified_path'\\\"" "$SCRIPT"
 bash "$SCRIPT" validate-inventory --inventory "$INVENTORY" >/dev/null
 # shellcheck source=/dev/null
