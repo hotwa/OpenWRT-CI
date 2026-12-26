@@ -52,6 +52,8 @@ main:
               - "AGENTS.md"
               - "README.md"
               - "docs/**/*.md"
+            exclude:
+              - "docs/archive/**"
             chunk_size: 1500
             chunk_overlap: 200
             issueSyncEnabled: true

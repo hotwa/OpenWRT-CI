@@ -75,3 +75,51 @@ FIRMWARE_CD_KNOWN_HOSTS: |
 1. 仅在确认对应 GitHub 构建工作流绿灯产出 `*-private-encrypted` 且用户明确批准后执行；
 2. 点击 **「受控串行灰度升级 DEPLOY」**，选择目标（默认 `cs07-10`，也可单选 `ss01-12` / `cs02-11` / `cpe-5g-s13` 或全车队 `all`），填入对应 Run ID，在 `CONFIRM_FLASH` 中输入 `FLASH-APPROVED`（或通过 `tag_deploy.canary-cs07` / `tag_deploy.fleet-serial-prod` 审批流触发）；
 3. 核对日志输出的 Markdown 验收表：`boot_id` 变化、`firmware-commit` 精确匹配、`/data` 仍为 `persistent` 块挂载、`tailscale0` 与核心服务运行正常、`/rom` 遮蔽检查项。
+
+## 6. 端到端全自动 CI/CD 架构流程图
+
+```mermaid
+flowchart TD
+    subgraph DEV["1. 研发与代码合入（CNB 私有仓 b2233/openwrt-ci）"]
+        A["Issue / PR 评论 @owrt-maintainer<br/>或本地开发提交"] --> B["PR 冒烟测试<br/>(tests/test_*.sh + Python unittest)"]
+        B -->|"通过并合入 main"| C["CNB main: push 流水线"]
+        C --> C1["knowledge:update<br/>索引现行文档 (排除 docs/archive/**)"]
+        C --> C2["cnb_sync_and_dispatch_github.sh<br/>安全扫描并快进推送 GitHub main"]
+    end
+
+    subgraph ROUTE["2. 变更路径智能分流（若无 [skip-fw-build]）"]
+        C2 --> R0{"判定变更文件路径"}
+        R0 -->|"仅 docs / CNB / CD 脚本"| R_SKIP["不触发固件编译"]
+        R0 -->|"RE-CS-07 专属配置"| R_CS07["派发 RE-CS-07-BUILD.yml"]
+        R0 -->|"package/picoclaw, acp-mcpd,<br/>omp-runtime, RE-CS-02 配置"| R_CS02["派发 RE-Mesh-BUILD.yml<br/>(BUILD_TARGET=re-cs-02)"]
+        R0 -->|"RE-SS-01 配置"| R_SS01["派发 RE-Mesh-BUILD.yml<br/>(BUILD_TARGET=re-ss-01)"]
+        R0 -->|"GENERAL.txt / 公共 Scripts /<br/>files / openwrt-mcp"| R_ALL["派发 CS-07 + RE-Mesh(all)"]
+        R0 -->|"Scripts/cpe5g* / ConfigureCpe* /<br/>706-WIFI 配置"| R_CPE["派发 CPE-5G.yml<br/>(WAN_PROTOCOL=dhcp, 仅构建 B)"]
+    end
+
+    subgraph GH["3. 海外重度编译面（GitHub 公开仓 hotwa/OpenWRT-CI）"]
+        R_CS07 --> G1["WRT-CORE.yml<br/>Repository Smoke Tests (含 jq 1.7)"]
+        R_CS02 --> G1
+        R_SS01 --> G1
+        R_ALL --> G1
+        R_CPE --> G1
+        G1 --> G2["编译并生成加密产物<br/>(WRT_ENCRYPT_ARTIFACT=true)<br/>firmware.tar.age + SHA256SUMS + metadata.json"]
+        G2 --> G3{"notify_cnb_cd 门禁<br/>ref == refs/heads/main?"}
+        G3 -->|"否"| G_SKIP["跳过自动回调，仅保留产物"]
+        G3 -->|"是（CNB_API_TOKEN:<br/>repo-cnb-trigger:rw）"| G4["github_notify_cnb_cd.sh<br/>按 CNB_AUTO_CD_POLICY<br/>POST api.cnb.cool/-/build/start"]
+    end
+
+    subgraph CNB_CD["4. 国内高速受控 CD 面（CNB fleet-cd:v1 容器）"]
+        G4 --> D1["api_trigger_cd_deploy / preflight<br/>(全局锁 openwrt-fleet-cd)"]
+        D1 --> D2["拉取 *-private-encrypted 产物<br/>age 解密 + 校验 SHA256 / metadata.json"]
+        D2 --> D3["临时启动用户态 tailscaled (SOCKS5:1055)<br/>接入武汉 Headscale / DERP 900"]
+        D3 --> D4["严格串行直连 4 台设备（任一失败立即熔断）<br/>cs07-10 -> ss01-12 -> cs02-11 -> cpe-5g-s13"]
+        D4 --> CLEAN["endStages 断开并清理临时 Tailnet 节点"]
+    end
+```
+
+### 连接拓扑与迁移说明
+
+- **不经过 `cs07-10` 当跳板机**：CD 由 CNB `fleet-cd:v1` 容器启动用户态 `tailscaled`（`--socks5-server=127.0.0.1:1055`），通过 `ProxyCommand nc -x 127.0.0.1:1055 -X 5 %h %p` 直连 4 台路由器的 MagicDNS。`cs07-10` 只是串行灰度的第 1 站金丝雀。
+- **Headscale / DERP 依赖边界**：强依赖 `https://headscale.jmsu.top` 控制面及至少一条数据面（当前以单区武汉 DERP 900 为主）；一旦 `nohup sysupgrade -f` 已在路由器启动，DERP 抖动不会中断刷写。
+- **跨开发机迁移零流水线中断**：所有自动同步与 CD 凭据均托管在 `b2233/openwrt-ci-secrets` 与 GitHub Secrets/Variables（含 `CNB_API_TOKEN`、`CNB_AUTO_CD_POLICY`）。换新机器只需重新登录 CNB / GitHub CLI，以及按需迁移 Tailnet 接入与本地私钥。

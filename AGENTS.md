@@ -1,5 +1,13 @@
 # AGENTS.md
 
+## Agent 30 秒速通索引（LLM Wiki 入口）
+
+- **文档总地图**：先读 [`docs/INDEX.md`](docs/INDEX.md)（区分现行权威 / 核心架构 / 设备专题 / `docs/archive/` 历史归档；CNB 知识库已排除 `docs/archive/**`）。
+- **四站自动 CI/CD**：主控在 CNB `b2233/openwrt-ci`（国内武汉 Headscale直连），编译在 GitHub `hotwa/OpenWRT-CI`（`WRT_ENCRYPT_ARTIFACT=true`）；详见 [`docs/cnb-cicd-setup.md`](docs/cnb-cicd-setup.md) 与 [`docs/firmware-fleet-cd.md`](docs/firmware-fleet-cd.md)。
+- **四台设备**：`cs07-10`（`192.168.10.1` 金丝雀）→ `ss01-12`（`192.168.12.1` 低内存禁装重包）→ `cs02-11`（`192.168.11.1` 主力网关）→ `cpe-5g-s13`（`192.168.13.1` 5G CPE + `6677` Serve + 10001 短信守护）。
+- **绝对红线**：不改/不提交 `.github/workflows/Agent-Runtime-Bump.yml`；不往 `Config/GENERAL.txt` 塞 `openwrt-mcp`/`picoclaw`/`omp-runtime`/`acp-mcpd`/`mwan3`；不打印任何秘钥/Token；日常只跑改动相关的定向测试。
+- **注意历史口径差异**：下文早期 `Headscale auto-enroll` 的 `accept_routes=0` 仅指模板默认，现网 `files/etc/config/tailscale` 已按「Tailscale LAN Gateway」默认开启 `accept_routes='1'`；RE-Mesh/RE-CS-07 现行 `6.18.68` 主数据面已切至 `qca_ppe` + `qca_edma`（`qca-nss` 仅作历史/CPE 基线参考）。
+
 ## Upstream merge policy
 
 - Read `docs/upstream-merge-policy.md` before comparing, cherry-picking, merging, or manually copying changes from `davidtall/DaeWRT-CI`, `davidtall/immortalwrt`, `VIKINGYFY/immortalwrt`, or other OpenWrt CI upstreams.
@@ -38,7 +46,7 @@
 - Do not commit a real Headscale auth key, GitHub token, Tailscale state file, or private SSH key.
 - The firmware overlay may contain `/etc/config/headscale_auto_enroll`, but it must remain disabled by default unless a private CI build injects a secret at build time.
 - Keep `accept_dns=0` by default. DNS control belongs to dnsmasq, mosdns, Nikki, or DAE.
-- Keep `accept_routes=0` by default. Route acceptance can conflict with WireGuard, DAE, Nikki, or WAN policy routing.
+- `[历史模板默认]` Keep `accept_routes=0` in standalone `headscale_auto_enroll` defaults unless the fleet overlay applies `files/etc/config/tailscale` (`accept_routes='1'`, see "Tailscale LAN Gateway and Route Acceptance" above).
 - Tailscale SSH does not require replacing Dropbear or installing OpenSSH server. Keep Dropbear key-based SSH as the LAN/rescue path.
 - Dropbear over Tailscale is provided by `/etc/uci-defaults/90-tailscale-dropbear-access`: do not bind Dropbear only to `br-lan`, do not create `network.tailscale`, and keep fw4 using `device 'tailscale0'` with input accepted and forwarding rejected.
 - `headscale-auto-enroll` must apply `tailscale set --ssh=true` for already-enrolled nodes when `headscale_auto_enroll.main.ssh=1`; otherwise LuCI-enrolled or previously enrolled routers can remain at `RunSSH=false`.
