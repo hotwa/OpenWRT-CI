@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # New pin 4b2c5b887a already carries the clamp upstream in 999: never install
     # 990 there (its hunk would collide), and fail closed if 999 drifts.
     recipe.write_text(good_recipe)
-    new_pin = '4b2c5b887a231a0ab2f3f26970343cab1b0c2c30'
+    new_pin = '5670379077cfb33e56e15f68000625b8cff81773'
     run(WRT_COMMIT=new_pin, expected=1); assert not destination.exists(), 'local clamp installed without upstream 999'
     upstream.write_text('--- a/drivers/net/wireless/ath/ath11k/reg.c\n+++ b/drivers/net/wireless/ath/ath11k/reg.c\n@@ -1 +1 @@\n-unrelated\n+patch\n')
     run(WRT_COMMIT=new_pin, expected=1); assert not destination.exists(), 'unclamped upstream 999 accepted'

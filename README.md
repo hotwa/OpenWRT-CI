@@ -32,6 +32,18 @@ https://github.com/VIKINGYFY/immortalwrt.git
 - 2026-10-03 无线候选：CPE B 改用单机型 `IPQ60XX-706-WIFI`，继续固定上述完整源码 SHA；增加 RE-SS-01 无线驱动、IPQ6018 固件及板级校准文件。2.4 GHz IoT AP 为 `CPE-s13-IoT`，`HT20`、WPA2/CCMP，密码仅由私有 CI Secret 注入。2026-10-05 Action `37282283649` 已保留配置刷写并完成两次软重启，2.4 GHz AP 在线；断电冷启动后 AP/容器/身份恢复，实际 IoT 关联仍待验收，已验证 NOWIFI B 和 A 隔离基线仍保留，详见 [无线预设](docs/cpe-wifi.md)。
 - 历史已知可启动回退点：2026-06-25 / `42a1f64b5dbd2a99d05daca94ae5a87eebff59b4` / Linux `6.18.35`。
 
+### 6.18.68 / qca_ppe + qca_edma 基线（RE-CS-07 / RE-SS-01 / RE-CS-02）
+
+RE-Mesh（RE-SS-01 / RE-CS-02）与 RE-CS-07 构建现已固定至 `VIKINGYFY/immortalwrt@5670379077cfb33e56e15f68000625b8cff81773`（`owrt` 分支，Linux `6.18.68`，较 `4b2c5b887a` 前进 361 个提交，含 1 次官方 master 合并 `717aa637c7`）。`CPE-5G.yml` 仍保持 `0fb9b10` 基线单独评估。
+
+| 组件 | 精确版本 / 变更摘要 | 验证状态 |
+| --- | --- | --- |
+| 固件源码 commit | `VIKINGYFY/immortalwrt@5670379077cfb33e56e15f68000625b8cff81773`（`owrt`） | 待本轮 CI 编译与车队串行实机验收 |
+| Linux kernel | `6.18.68`（自 `6.18.67` 升级，`a54330025`） | 随 pin 整包升级 |
+| 主数据面（`qca_edma` + `qca_ppe` + `qca-ppe-qos` + flowtable） | 修复未打标签 PPPoE/standalone 端口 L3 接口隔离（`b29392a88`/`5a8ea310e`）、frag_list GSO 硬件切分与 page_pool 回收（`7a17c6a27`/`33841337f`）、MTU 变更流丢弃（`041533438`）、switch ops 竞态崩溃（`9777f6a28`）、AQM 线程 `TASK_IDLE`（`b468916c1`）、flowtable teardown/VLAN PVID（`e8dd3e1e15`/`3e003bad0d`） | 随 pin 整包升级 |
+| 无线 `ath11k` / `hostapd` / `iw` | 恢复按 radio 隔离国家码提示（`31ac9318c7` 等）、移除 OpenWrt-13156 伪造帧踢下线回退（`514ed9c98e`）、`iw` EHT 缓冲溢出修复 | `999-ath11k-handle-country-channel-restrictions.patch` 含带宽 clamp 已校验 |
+| `dnsmasq` 与基础组件 | 9 项安全修复（`113edb8ac`）、接口就绪后一次性启动与后台探测（`59fcabdd9e`/`141040bbed`/`64bac47f4b`）、`procd`/`odhcpd`/`dropbear`/`cpufreq`/`autocore` 修复 | 随 pin 整包升级 |
+
 ### 6.18.52 / NSS 接入与实机验收
 
 CPE-5G、RE-Mesh（RE-SS-01 / RE-CS-02）、RE-CS-07 构建固定到 `VIKINGYFY/immortalwrt@0fb9b10cb9df51fb076470e1dd93d1c30dd89d83`，Linux `6.18.52`。CS07、SS01、CPE 已刷入 `567c319`，CS02 已刷入监管修复版 `863a288`；四台两次软重启通过。CS02 三组实际监管规则均 CN、Call trace 为 0；安装通用补挂脚本后，用户断电上电验收 USB 自动挂载及读写成功，核心服务和原 agent 身份恢复。用户明确允许此结果后合入 main，其他三台物理门禁暂缓，CPE UDX710 拔插不要求；不能把暂缓项标为实测通过。下表旧生产基线保留为历史回退参考。详细来源、产物摘要、数据库事故及验收限制见 [接入审查](docs/nss-6.18.52-candidate.md)。

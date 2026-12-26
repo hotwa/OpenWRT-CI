@@ -17,7 +17,7 @@ upstream="$root/package/kernel/mac80211/patches/ath11k/999-ath11k-handle-country
 
 case "${WRT_COMMIT:-}" in
     0fb9b10cb9df51fb076470e1dd93d1c30dd89d83) ;;
-    4b2c5b887a231a0ab2f3f26970343cab1b0c2c30)
+    4b2c5b887a231a0ab2f3f26970343cab1b0c2c30|5670379077cfb33e56e15f68000625b8cff81773)
         if [ ! -f "$upstream" ] ||
            ! grep -Fq 'bw = min_t(u32, bw, end_freq - start_freq);' "$upstream"; then
             echo 'ERROR: RE-CS-02 expects the upstream ath11k country clamp in 999-ath11k-handle-country-restrictions.patch; review before building' >&2
