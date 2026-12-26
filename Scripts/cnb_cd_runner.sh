@@ -22,6 +22,7 @@ send_cd_alert() {
   local fmt="${CD_ALERT_FORMAT:-auto}"
   if [ "$fmt" = "auto" ]; then
     case "$url" in
+      *qyapi.weixin.qq.com*) fmt="wecom" ;;
       *ntfy*|*/openwrt-cd*|*/alerts*) fmt="ntfy" ;;
       *) fmt="json" ;;
     esac
@@ -37,9 +38,16 @@ send_cd_alert() {
       -H "Priority: ${prio}" \
       -H "Tags: ${tag}" \
       -d "$body" "$url" >/dev/null 2>&1 || echo "WARN: cnb-cd: alert webhook failed (ignored)" >&2
+  elif [ "$fmt" = "wecom" ]; then
+    local payload
+    payload="$(jq -cn --arg title "$title" --arg text "$body" \
+      '{msgtype: "text", text: {content: ($title + "\n" + $text)}}' 2>/dev/null || true)"
+    [ -n "$payload" ] || return 0
+    curl -fsS --max-time 10 -H "Content-Type: application/json" -d "$payload" "$url" >/dev/null 2>&1 \
+      || echo "WARN: cnb-cd: alert webhook failed (ignored)" >&2
   else
     local payload
-    payload="$(jq -n --arg level "$level" --arg title "$title" --arg text "$body" \
+    payload="$(jq -cn --arg level "$level" --arg title "$title" --arg text "$body" \
       '{level: $level, title: $title, text: $text, msgtype: "text", content: ($title + "\n" + $text)}' 2>/dev/null || true)"
     [ -n "$payload" ] || return 0
     curl -fsS --max-time 10 -H "Content-Type: application/json" -d "$payload" "$url" >/dev/null 2>&1 \

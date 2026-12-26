@@ -42,6 +42,39 @@ $:
           type: npc:go
 
 main:
+  pull_request.mergeable:
+    - name: guarded-auto-merge-pr
+      docker:
+        image: ubuntu:24.04
+      stages:
+        - name: verify auto-merge safety guardrails
+          script: |
+            set -euo pipefail
+            echo "Checking PR auto-merge guardrails against origin/${CNB_PULL_REQUEST_TARGET_BRANCH:-main}..."
+            git fetch --no-tags origin "${CNB_PULL_REQUEST_TARGET_BRANCH:-main}" || true
+            BASE_SHA="${CNB_PULL_REQUEST_MERGE_BASE:-origin/${CNB_PULL_REQUEST_TARGET_BRANCH:-main}}"
+            changed="$(git diff --name-only "$BASE_SHA"...HEAD 2>/dev/null || git diff --name-only HEAD~1...HEAD || true)"
+            if [ -n "$changed" ] && printf '%s\n' "$changed" | grep -Eq '^(\.github/workflows/Agent-Runtime-Bump\.yml|\.cnb\.yml|\.cnb/.*)$'; then
+              echo "ERROR: auto-merge refused — PR modifies protected CI/runtime files:" >&2
+              printf '%s\n' "$changed" | grep -E '^(\.github/workflows/Agent-Runtime-Bump\.yml|\.cnb\.yml|\.cnb/.*)$' >&2
+              exit 1
+            fi
+            if [ -f Config/GENERAL.txt ] && grep -Eq '^CONFIG_PACKAGE_(openwrt-mcp|picoclaw|luci-app-picoclaw|omp-runtime|acp-mcpd|mwan3)=y' Config/GENERAL.txt; then
+              echo "ERROR: auto-merge refused — forbidden device-specific package enabled in Config/GENERAL.txt" >&2
+              exit 1
+            fi
+            hs_p="hskey-auth-"; age_p="AGE-SECRET-KEY-"; ghp_p="ghp_"; fpat_p="github_pat_"
+            if git grep -n -E "(${hs_p}[A-Za-z0-9_-]{16,}|${age_p}1[A-Z0-9]{20,}|${ghp_p}[A-Za-z0-9]{20,}|${fpat_p}[A-Za-z0-9_]{20,})" -- ':!tests/' >/dev/null; then
+              echo "ERROR: auto-merge refused — potential secret literal detected" >&2
+              exit 1
+            fi
+            echo "Auto-merge safety guardrails passed."
+        - name: auto merge verified PR
+          type: git:auto-merge
+          options:
+            mergeType: squash
+            removeSourceBranch: true
+
   push:
     - name: update-knowledge-base
       stages:

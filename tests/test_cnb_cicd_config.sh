@@ -59,6 +59,12 @@ assert any(
     for st in p.get("stages", [])
 ), "main.push must update knowledge base from AGENTS.md and docs/**/*.md"
 
+# 2b. main.pull_request.mergeable must run safety guardrails + git:auto-merge with NO secret imports.
+pr_merge = cnb["main"]["pull_request.mergeable"][0]
+assert "imports" not in pr_merge, "pull_request.mergeable must not import keystore secrets"
+assert any(st.get("type") == "git:auto-merge" for st in pr_merge.get("stages", [])), "missing git:auto-merge stage"
+assert any("Agent-Runtime-Bump" in st.get("script", "") for st in pr_merge.get("stages", [])), "missing auto-merge guardrail check"
+
 # 3. CD pipelines must import firmware-cd.yml and always disconnect Tailscale in endStages.
 for evt in ("web_trigger_preflight", "web_trigger_deploy", "tag_deploy.canary-cs07", "tag_deploy.fleet-serial-prod"):
     pipe = cnb["main"][evt][0]
@@ -217,6 +223,10 @@ grep -Fq 'https://ntfy.example/openwrt-cd' "$MOCK_ALERT_LOG" || { echo "ntfy ale
 : > "$MOCK_ALERT_LOG"
 (PATH="$ALERT_TMP/bin:$PATH" MOCK_ALERT_LOG="$MOCK_ALERT_LOG" CD_ALERT_WEBHOOK_URL="https://hooks.example/bot" send_cd_alert ok "CD ok" "target=cpe-5g-s13")
 grep -Fq 'Content-Type: application/json' "$MOCK_ALERT_LOG" || { echo "json alert missing Content-Type" >&2; exit 1; }
+# WeCom (企业微信群机器人) -> auto-detects nested text.content payload
+: > "$MOCK_ALERT_LOG"
+(PATH="$ALERT_TMP/bin:$PATH" MOCK_ALERT_LOG="$MOCK_ALERT_LOG" CD_ALERT_WEBHOOK_URL="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=TEST" send_cd_alert error "CD fail" "target=cs02-11")
+grep -Fq '"text":{"content":"CD fail\ntarget=cs02-11"}' "$MOCK_ALERT_LOG" || { echo "wecom alert missing nested text.content" >&2; exit 1; }
 
 # Ensure no real-looking secret prefixes appear in newly added CNB configs/docs.
 for check_file in \
