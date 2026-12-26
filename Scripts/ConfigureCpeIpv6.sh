@@ -175,7 +175,7 @@ if [ -x /usr/libexec/cpe5g-ipv6/quota-monthly-reset.sh ]; then
  (crontab -l 2>/dev/null | grep -v '# managed-cpe-quota-monthly'; echo '5 0 1 * * /usr/libexec/cpe5g-ipv6/quota-monthly-reset # managed-cpe-quota-monthly') | crontab -
 fi
 if [ -x /usr/libexec/cpe5g-ipv6/sms-quota-calibrate.sh ]; then
- (crontab -l 2>/dev/null | grep -v '# managed-cpe-sms-calibrate'; echo '15 */6 * * * /usr/libexec/cpe5g-ipv6/sms-quota-calibrate.sh >/dev/null 2>&1 # managed-cpe-sms-calibrate') | crontab -
+ (crontab -l 2>/dev/null | grep -v '# managed-cpe-sms-calibrate' | grep -v '# managed-cpe-sms-monthly-probe'; echo '15 * * * * /usr/libexec/cpe5g-ipv6/sms-quota-calibrate.sh >/dev/null 2>&1 # managed-cpe-sms-calibrate'; echo '10 0 1 * * /usr/libexec/cpe5g-ipv6/sms-quota-calibrate.sh --send >/dev/null 2>&1 # managed-cpe-sms-monthly-probe') | crontab -
 fi
 exit 0
 EOF

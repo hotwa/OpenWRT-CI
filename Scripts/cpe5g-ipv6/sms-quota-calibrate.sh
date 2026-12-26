@@ -2,12 +2,18 @@
 # Fail-soft, zero-resident-RAM China Telecom 10001 SMS traffic calibrator for CPE-5G S13.
 # Sends free "108" query SMS via UDX710 oFono MessageManager over locked USB ADB,
 # polls 6677.db for the official reply, parses total/carryover/used/remaining GB,
-# and persists redacted status JSON (never logs phone numbers or account details).
+# and writes:
+#   - /var/run/cpe5g-ipv6/sms-calibration.json (runtime telemetry)
+#   - /data/cpe5g-quota/sms-calibration-last.json (reboot-persistent cache)
+#   - /data/cpe5g-quota/carrier-guard.json (dynamic ceiling consumed by QuotaLedger)
+# Never logs phone numbers or account details; fails soft on any SMS/parse error.
 set -eu
 
 QUOTA_DIR="${CPE_QUOTA_DIR:-/data/cpe5g-quota}"
 STATUS_FILE="${CPE_SMS_STATUS_FILE:-/var/run/cpe5g-ipv6/sms-calibration.json}"
 LAST_FILE="${CPE_SMS_LAST_FILE:-$QUOTA_DIR/sms-calibration-last.json}"
+GUARD_FILE="${CPE_CARRIER_GUARD_FILE:-$QUOTA_DIR/carrier-guard.json}"
+LEDGER_FILE="${CPE_LEDGER_FILE:-$QUOTA_DIR/ledger.json}"
 CONFIG_FILE="${CPE_SMS_CONFIG_FILE:-$QUOTA_DIR/sms-calibrate.json}"
 USB_ADB_PY="${CPE_USB_ADB_PY:-/usr/libexec/cpe5g-ipv6/usb-adb-shell.py}"
 PYTHON_BIN="${CPE_PYTHON_BIN:-python3}"
@@ -55,13 +61,22 @@ run_adb() {
 	"$PYTHON_BIN" "$USB_ADB_PY" "$1"
 }
 
-parse_sms_reply() {
-	SMS_TEXT="$1" "$PYTHON_BIN" - "${2:-}" "${3:-}" <<'PYEOF'
+# Parse full sqlite3 row "id|timestamp|multiline_content" safely without cut losing id.
+parse_and_build_guard() {
+	RAW_SMS_ROW="$1" \
+	CFG_FILE="$CONFIG_FILE" \
+	LEDGER_PATH="$LEDGER_FILE" \
+	PREV_GUARD_PATH="$GUARD_FILE" \
+	"$PYTHON_BIN" - <<'PYEOF'
 import json, os, re, sys, time
 
-text = os.environ.get("SMS_TEXT", "")
-sms_id = sys.argv[1] if len(sys.argv) > 1 else ""
-sms_ts = sys.argv[2] if len(sys.argv) > 2 else ""
+raw = os.environ.get("RAW_SMS_ROW", "").replace("\r", "").strip()
+parts = raw.split("|", 2)
+if len(parts) < 3:
+    sys.exit(2)
+sms_id_str, sms_ts_str, text = parts[0].strip(), parts[1].strip(), parts[2]
+sms_id = int(sms_id_str) if sms_id_str.isdigit() else None
+sms_ts = int(sms_ts_str) if sms_ts_str.isdigit() else None
 
 def to_gb(val, unit):
     v = float(val)
@@ -79,36 +94,27 @@ carryover_gb = None
 used_gb = None
 remaining_gb = None
 
-# Format 1 (Hubei Telecom verified 2026-12-26):
-# 国内上网流量94.29G(含上月结转31.29G),已使用72.94G
 m_total = re.search(r'(?:国内上网流量|国内通用流量|通用流量|上网流量|总流量)[^\d]{0,8}([0-9]+(?:\.[0-9]+)?)\s*(TB|GB|MB|KB|T|G|M|K)', text, re.I)
 if m_total:
     total_gb = to_gb(m_total.group(1), m_total.group(2))
-
 m_carry = re.search(r'结转[^\d]{0,6}([0-9]+(?:\.[0-9]+)?)\s*(TB|GB|MB|KB|T|G|M|K)', text, re.I)
 if m_carry:
     carryover_gb = to_gb(m_carry.group(1), m_carry.group(2))
-
 m_used = re.search(r'(?:已使用|已用)(?:流量)?[^\d]{0,6}([0-9]+(?:\.[0-9]+)?)\s*(TB|GB|MB|KB|T|G|M|K)', text, re.I)
 if m_used:
     used_gb = to_gb(m_used.group(1), m_used.group(2))
-
 m_rem = re.search(r'(?:剩余|可用)(?:流量)?[^\d]{0,6}([0-9]+(?:\.[0-9]+)?)\s*(TB|GB|MB|KB|T|G|M|K)', text, re.I)
 if m_rem:
     remaining_gb = to_gb(m_rem.group(1), m_rem.group(2))
 
-# Reject non-traffic SMS (e.g. promotional messages)
 if total_gb is None and used_gb is None and remaining_gb is None:
     sys.exit(2)
-
-# Infer missing field if two are present
 if remaining_gb is None and total_gb is not None and used_gb is not None:
     remaining_gb = max(0.0, round(total_gb - used_gb, 3))
 if used_gb is None and total_gb is not None and remaining_gb is not None:
     used_gb = max(0.0, round(total_gb - remaining_gb, 3))
 if total_gb is None and used_gb is not None and remaining_gb is not None:
     total_gb = round(used_gb + remaining_gb, 3)
-
 if used_gb is None or total_gb is None or total_gb <= 0:
     sys.exit(2)
 
@@ -125,22 +131,116 @@ else:
 m_asof = re.search(r'截至([^\n，,。！!]+)', text)
 as_of = m_asof.group(1).strip() if m_asof else ""
 
-out = {
+# Load optional config overrides
+enforce = True
+buffer_gb = 2.0
+hysteresis_gb = 1.0
+guard_ttl = 72 * 3600
+cfg_path = os.environ.get("CFG_FILE", "")
+if cfg_path and os.path.isfile(cfg_path):
+    try:
+        cfg = json.load(open(cfg_path, encoding="utf-8"))
+        if isinstance(cfg.get("enforce_carrier_cutoff"), bool):
+            enforce = cfg["enforce_carrier_cutoff"]
+        if isinstance(cfg.get("buffer_gb"), (int, float)) and cfg["buffer_gb"] >= 0:
+            buffer_gb = float(cfg["buffer_gb"])
+        if isinstance(cfg.get("hysteresis_gb"), (int, float)) and cfg["hysteresis_gb"] >= 0:
+            hysteresis_gb = float(cfg["hysteresis_gb"])
+        if isinstance(cfg.get("guard_ttl_seconds"), int) and cfg["guard_ttl_seconds"] >= 3600:
+            guard_ttl = cfg["guard_ttl_seconds"]
+    except Exception:
+        pass
+
+# Check previous blocked state for hysteresis (avoid boundary flapping)
+prev_blocked = False
+prev_path = os.environ.get("PREV_GUARD_PATH", "")
+if prev_path and os.path.isfile(prev_path):
+    try:
+        prev_blocked = bool(json.load(open(prev_path, encoding="utf-8")).get("carrier_blocked", False))
+    except Exception:
+        prev_blocked = False
+
+if prev_blocked:
+    carrier_blocked = remaining_gb < (buffer_gb + hysteresis_gb)
+else:
+    carrier_blocked = remaining_gb <= buffer_gb
+
+local_used = 0
+ledger_path = os.environ.get("LEDGER_PATH", "")
+if ledger_path and os.path.isfile(ledger_path):
+    try:
+        u = str(json.load(open(ledger_path, encoding="utf-8")).get("used", "0"))
+        if u.isdigit():
+            local_used = int(u)
+    except Exception:
+        local_used = 0
+
+if carrier_blocked:
+    effective_rem_bytes = 0
+    dynamic_limit = local_used
+else:
+    effective_rem_bytes = max(0, int((remaining_gb - buffer_gb) * (1024 ** 3)))
+    dynamic_limit = local_used + effective_rem_bytes
+
+now = int(time.time())
+os.environ["TZ"] = "Asia/Shanghai"
+try:
+    time.tzset()
+except Exception:
+    pass
+month = time.strftime("%Y-%m", time.localtime(now))
+
+status = {
     "ok": True,
     "source": "china-telecom-10001-sms",
-    "sms_id": int(sms_id) if sms_id.isdigit() else None,
-    "sms_timestamp": int(sms_ts) if sms_ts.isdigit() else None,
+    "sms_id": sms_id,
+    "sms_timestamp": sms_ts,
     "as_of": as_of,
+    "month": month,
     "total_gb": round(total_gb, 3),
     "carryover_gb": round(carryover_gb, 3) if carryover_gb is not None else None,
     "used_gb": round(used_gb, 3),
-    "remaining_gb": round(remaining_gb, 3) if remaining_gb is not None else None,
+    "remaining_gb": round(remaining_gb, 3),
+    "buffer_gb": round(buffer_gb, 3),
     "ratio_pct": ratio_pct,
+    "carrier_blocked": carrier_blocked,
+    "enforce_carrier_cutoff": enforce,
+    "dynamic_limit": str(dynamic_limit),
     "alert_level": alert,
-    "updated": int(time.time()),
+    "updated": now,
 }
-print(json.dumps(out, ensure_ascii=False))
+
+guard = {
+    "version": 1,
+    "enabled": enforce,
+    "source": "china-telecom-10001-sms",
+    "sms_id": sms_id,
+    "sms_timestamp": sms_ts,
+    "month": month,
+    "total_gb": round(total_gb, 3),
+    "used_gb": round(used_gb, 3),
+    "remaining_gb": round(remaining_gb, 3),
+    "buffer_gb": round(buffer_gb, 3),
+    "ratio_pct": ratio_pct,
+    "carrier_blocked": carrier_blocked,
+    "anchor_local_used": str(local_used),
+    "dynamic_limit": str(dynamic_limit),
+    "updated": now,
+    "expires_at": now + guard_ttl,
+}
+
+print(json.dumps({"status": status, "guard": guard}, ensure_ascii=False))
 PYEOF
+}
+
+emit_and_persist() {
+	bundle="$1"
+	status_json="$("$PYTHON_BIN" -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["status"], ensure_ascii=False))' "$bundle")"
+	guard_json="$("$PYTHON_BIN" -c 'import json,sys; print(json.dumps(json.loads(sys.argv[1])["guard"], ensure_ascii=False))' "$bundle")"
+	write_json_atomic "$STATUS_FILE" "$status_json"
+	write_json_atomic "$LAST_FILE" "$status_json"
+	write_json_atomic "$GUARD_FILE" "$guard_json"
+	printf '%s\n' "$status_json"
 }
 
 mkdir "$LOCK_DIR" 2>/dev/null || {
@@ -149,11 +249,8 @@ mkdir "$LOCK_DIR" 2>/dev/null || {
 }
 trap release_lock EXIT HUP INT TERM
 
-# Determine adaptive interval for mode=auto
 if [ "$MODE" = "auto" ]; then
-	if [ -r "$CONFIG_FILE" ] && "$PYTHON_BIN" -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("enabled", True) else 1)' "$CONFIG_FILE" 2>/dev/null; then
-		:
-	elif [ -r "$CONFIG_FILE" ]; then
+	if [ -r "$CONFIG_FILE" ] && ! "$PYTHON_BIN" -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("enabled", True) else 1)' "$CONFIG_FILE" 2>/dev/null; then
 		log_msg notice "disabled via $CONFIG_FILE"
 		exit 0
 	fi
@@ -161,18 +258,19 @@ if [ "$MODE" = "auto" ]; then
 		should_send="$("$PYTHON_BIN" - "$LAST_FILE" <<'PYEOF' 2>/dev/null || echo 1
 import json, sys, time
 try:
-    d = json.load(open(sys.argv[1]))
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
     pct = float(d.get("ratio_pct", 0) or 0)
+    rem = float(d.get("remaining_gb", 999) if d.get("remaining_gb") is not None else 999)
     updated = int(d.get("updated", 0) or 0)
 except Exception:
     print(1); sys.exit(0)
-# Adaptive cadence: >=80% -> 6h, >=50% -> 24h, <50% -> 72h
-if pct >= 80:
+# Adaptive cadence: >=85% or <=5G remaining -> 1h; 70-85% -> 6h; <70% -> 24h
+if pct >= 85 or rem <= 5.0:
+    interval = 1 * 3600
+elif pct >= 70:
     interval = 6 * 3600
-elif pct >= 50:
-    interval = 24 * 3600
 else:
-    interval = 72 * 3600
+    interval = 24 * 3600
 print(1 if (time.time() - updated) >= interval else 0)
 PYEOF
 )"
@@ -190,18 +288,13 @@ if [ "$MODE" = "dry-run" ]; then
 fi
 
 if [ "$MODE" = "parse-latest" ]; then
-	latest="$(run_adb "sqlite3 /home/root/6677/6677.db \"SELECT id,timestamp,content FROM sms WHERE sender LIKE '%10001%' AND (content LIKE '%流量%' OR content LIKE '%已使用%' OR content LIKE '%已用%') ORDER BY id DESC LIMIT 1;\"" 2>/dev/null | tr -d '\r' || true)"
+	latest="$(run_adb "sqlite3 /home/root/6677/6677.db \"SELECT id,timestamp,content FROM sms WHERE sender LIKE '%10001%' AND (content LIKE '%流量%' OR content LIKE '%已使用%' OR content LIKE '%已用%') ORDER BY id DESC LIMIT 1;\"" 2>/dev/null || true)"
 	if [ -z "$latest" ]; then
 		log_msg warning "no 10001 traffic SMS found (fail-soft)"
 		exit 0
 	fi
-	sms_id="$(printf '%s' "$latest" | cut -d'|' -f1)"
-	sms_ts="$(printf '%s' "$latest" | cut -d'|' -f2)"
-	sms_body="$(printf '%s' "$latest" | cut -d'|' -f3-)"
-	if parsed="$(parse_sms_reply "$sms_body" "$sms_id" "$sms_ts")"; then
-		write_json_atomic "$STATUS_FILE" "$parsed"
-		write_json_atomic "$LAST_FILE" "$parsed"
-		printf '%s\n' "$parsed"
+	if bundle="$(parse_and_build_guard "$latest")"; then
+		emit_and_persist "$bundle"
 		exit 0
 	fi
 	log_msg warning "failed to parse latest 10001 SMS (fail-soft)"
@@ -224,19 +317,14 @@ fi
 i=0
 while [ "$i" -lt 12 ]; do
 	sleep 3
-	reply="$(run_adb "sqlite3 /home/root/6677/6677.db \"SELECT id,timestamp,content FROM sms WHERE id > ${before_id} AND sender LIKE '%10001%' ORDER BY id DESC LIMIT 1;\"" 2>/dev/null | tr -d '\r' || true)"
+	reply="$(run_adb "sqlite3 /home/root/6677/6677.db \"SELECT id,timestamp,content FROM sms WHERE id > ${before_id} AND sender LIKE '%10001%' ORDER BY id DESC LIMIT 1;\"" 2>/dev/null || true)"
 	if [ -n "$reply" ]; then
-		sms_id="$(printf '%s' "$reply" | cut -d'|' -f1)"
-		sms_ts="$(printf '%s' "$reply" | cut -d'|' -f2)"
-		sms_body="$(printf '%s' "$reply" | cut -d'|' -f3-)"
-		if parsed="$(parse_sms_reply "$sms_body" "$sms_id" "$sms_ts")"; then
-			write_json_atomic "$STATUS_FILE" "$parsed"
-			write_json_atomic "$LAST_FILE" "$parsed"
-			log_msg notice "10001 SMS calibration updated"
-			printf '%s\n' "$parsed"
+		if bundle="$(parse_and_build_guard "$reply")"; then
+			emit_and_persist "$bundle"
+			log_msg notice "10001 SMS calibration and carrier guard updated"
 			exit 0
 		fi
-		log_msg warning "received non-matching 10001 SMS (id=$sms_id); keeping last reading"
+		log_msg warning "received non-matching 10001 SMS; keeping last reading"
 	fi
 	i=$((i + 1))
 done
