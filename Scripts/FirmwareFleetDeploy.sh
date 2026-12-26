@@ -807,7 +807,7 @@ upgrade_record() {
 		restore_remote_quiesced_services "$ssh_config" "$fqdn"
 		die "$id verified tmp image checksum mismatch"
 	fi
-	# Reclaim page/slab cache generated while sysupgrade -T copied into tmpfs before re-checking MemAvailable.
+	# Reclaim page/slab cache created during tmpfs image staging before re-checking MemAvailable.
 	remote_exec "$ssh_config" "$fqdn" "sync; echo 3 >/proc/sys/vm/drop_caches 2>/dev/null || true; sleep 1" >/dev/null 2>&1 || true
 	if ! remote_exec "$ssh_config" "$fqdn" "'$guard_remote' check '$verified_path'"; then
 		restore_remote_quiesced_services "$ssh_config" "$fqdn"
