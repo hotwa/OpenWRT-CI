@@ -106,7 +106,7 @@ main:
     - name: fleet-readonly-preflight
       lock:
         key: openwrt-fleet-cd
-        wait: false
+        wait: true
         expires: 3600
       docker:
         image: docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1
@@ -129,7 +129,7 @@ main:
     - name: fleet-guarded-serial-deploy
       lock:
         key: openwrt-fleet-cd
-        wait: false
+        wait: true
         expires: 3600
       docker:
         image: docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1
@@ -156,7 +156,7 @@ main:
     - name: canary-cs07-deploy
       lock:
         key: openwrt-fleet-cd
-        wait: false
+        wait: true
         expires: 3600
       docker:
         image: docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1
@@ -180,7 +180,7 @@ main:
     - name: fleet-serial-prod-deploy
       lock:
         key: openwrt-fleet-cd
-        wait: false
+        wait: true
         expires: 3600
       docker:
         image: docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1
@@ -204,7 +204,7 @@ main:
     - name: fleet-readonly-preflight-api
       lock:
         key: openwrt-fleet-cd
-        wait: false
+        wait: true
         expires: 3600
       docker:
         image: docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1
@@ -227,7 +227,7 @@ main:
     - name: fleet-guarded-serial-deploy-api
       lock:
         key: openwrt-fleet-cd
-        wait: false
+        wait: true
         expires: 3600
       docker:
         image: docker.cnb.cool/b2233/openwrt-ci/fleet-cd:v1

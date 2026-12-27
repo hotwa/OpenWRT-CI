@@ -716,7 +716,7 @@ case "${TARGET_ID:-}" in
 		fi
 		rm -f "$serve_json_tmp"
 		trap - EXIT
-		listen_6677="$((ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null || true) | awk 'NR > 1 { if ($4 ~ /:6677$/ || $4 ~ /:6677[^0-9]/) print $4; else if ($5 ~ /:6677$/ || $5 ~ /:6677[^0-9]/) print $5 }')"
+		listen_6677="$( (ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null || true) | awk 'NR > 1 { if ($4 ~ /:6677$/ || $4 ~ /:6677[^0-9]/) print $4; else if ($5 ~ /:6677$/ || $5 ~ /:6677[^0-9]/) print $5 }')"
 		for laddr in $listen_6677; do
 			case "$laddr" in
 				0.0.0.0:6677|:::6677|'[::]:6677'|192.168.13.1:6677)
