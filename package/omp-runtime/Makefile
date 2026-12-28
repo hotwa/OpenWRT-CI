@@ -4,7 +4,7 @@ include $(TOPDIR)/rules.mk
 # ships this tiny /data-backed installer wrapper (matching opencode-runtime).
 # Version, asset name and SHA-256 are pinned; never tracks floating latest.
 PKG_NAME:=omp-runtime
-PKG_VERSION:=19.8.6
+PKG_VERSION:=19.8.15
 PKG_RELEASE:=1
 PKG_LICENSE:=MIT
 PKG_MAINTAINER:=OpenWRT-CI fleet maintainers
