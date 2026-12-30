@@ -219,6 +219,8 @@ MOCK_ALERT_LOG="$ALERT_TMP/calls.log"
 # ntfy endpoint -> sends Title/Priority/Authorization headers
 : > "$MOCK_ALERT_LOG"
 (PATH="$ALERT_TMP/bin:$PATH" MOCK_ALERT_LOG="$MOCK_ALERT_LOG" CD_ALERT_WEBHOOK_URL="https://ntfy.example/openwrt-cd" CD_ALERT_TOKEN="ntfy-test-bearer" send_cd_alert error "CD fail" "target=cs07-10")
+(PATH="$ALERT_TMP/bin:$PATH" MOCK_ALERT_LOG="$MOCK_ALERT_LOG" CD_ALERT_WEBHOOK_URL="https://notify.example/custom-topic" CD_ALERT_TOKEN="notify-test-bearer" send_cd_alert error "CD fail" "target=cpe-5g-s13")
+grep -Fq "Authorization: Bearer notify-test-bearer" "$MOCK_ALERT_LOG" || { echo "FAIL: notify.* URL must auto-detect as ntfy and attach Bearer token" >&2; exit 1; }
 grep -Fq 'Priority: high' "$MOCK_ALERT_LOG" || { echo "ntfy alert missing high priority" >&2; exit 1; }
 grep -Fq 'Authorization: Bearer ntfy-test-bearer' "$MOCK_ALERT_LOG" || { echo "ntfy alert missing Bearer auth header" >&2; exit 1; }
 grep -Fq 'https://ntfy.example/openwrt-cd' "$MOCK_ALERT_LOG" || { echo "ntfy alert missing URL" >&2; exit 1; }

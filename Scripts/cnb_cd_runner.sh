@@ -23,7 +23,7 @@ send_cd_alert() {
   if [ "$fmt" = "auto" ]; then
     case "$url" in
       *qyapi.weixin.qq.com*) fmt="wecom" ;;
-      *ntfy*|*/openwrt-cd*|*/alerts*) fmt="ntfy" ;;
+      *ntfy*|*notify.*|*/openwrt-cd*|*/alerts*) fmt="ntfy" ;;
       *) fmt="json" ;;
     esac
   fi
@@ -55,12 +55,14 @@ send_cd_alert() {
     curl -fsS --max-time 10 -H "Content-Type: application/json" -d "$payload" "$url" >/dev/null 2>&1 \
       || echo "WARN: cnb-cd: alert webhook failed (ignored)" >&2
   else
-    local payload
+    local payload http_code
     payload="$(jq -cn --arg level "$level" --arg title "$title" --arg text "$body" \
       '{level: $level, title: $title, text: $text, msgtype: "text", content: ($title + "\n" + $text)}' 2>/dev/null || true)"
     [ -n "$payload" ] || return 0
-    curl -fsS --max-time 10 -H "Content-Type: application/json" -d "$payload" "$url" >/dev/null 2>&1 \
-      || echo "WARN: cnb-cd: alert webhook failed (ignored)" >&2
+    http_code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 -H "Content-Type: application/json" -d "$payload" "$url" 2>/dev/null || echo "curl_err")"
+    if [ "$http_code" != "200" ] && [ "$http_code" != "201" ] && [ "$http_code" != "204" ]; then
+      echo "WARN: cnb-cd: alert webhook failed (http=${http_code}, ignored)" >&2
+    fi
   fi
 }
 
