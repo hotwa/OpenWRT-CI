@@ -42,6 +42,7 @@ grep -q 'isSensitiveUCIValue' "$PATCH"
 grep -q '0o600' "$PATCH"
 grep -q 'os.Remove(snapshot)' "$PATCH"
 PATCH2="$PKG/patches/002-ubus-list-not-found-empty.patch"
+PATCH3="$PKG/patches/003-lan-topology-on-demand.patch"
 [ -f "$PATCH2" ]
 grep -q 'func ubusList(' "$PATCH2"
 grep -q 'exitErr.ExitCode() == 4' "$PATCH2"
@@ -170,9 +171,20 @@ if [ -f /tmp/pico-upstream/tarballs/openwrt-mcp-v0.5.0.tar.gz ]; then
   tar -xzf /tmp/pico-upstream/tarballs/openwrt-mcp-v0.5.0.tar.gz -C "$TMP/src"
   patch -p1 -i "$PATCH" -d "$TMP/src/openwrt-mcp-0.5.0" >/dev/null
   patch -p1 -i "$PATCH2" -d "$TMP/src/openwrt-mcp-0.5.0" >/dev/null
+  patch -p1 -i "$PATCH3" -d "$TMP/src/openwrt-mcp-0.5.0" >/dev/null
   if [ -x /tmp/go1.26/go/bin/go ]; then
     (cd "$TMP/src/openwrt-mcp-0.5.0" && /tmp/go1.26/go/bin/go test ./...)
   fi
+fi
+
+test -f "$PKG/patches/003-lan-topology-on-demand.patch"
+grep -Fq "PKG_RELEASE:=2" "$PKG/Makefile"
+for tok in "lan_topology" "lan_devices" "lan_ports" "topologyCacheTTL" "0o600" "ubus_hostapd" "ip6_neigh"; do
+  grep -Fq "$tok" "$PKG/patches/003-lan-topology-on-demand.patch" || { echo "FAIL: missing $tok in 003 patch" >&2; exit 1; }
+done
+if grep -Fq "refresh-lan-topology" "$PKG/patches/003-lan-topology-on-demand.patch"; then
+  echo "FAIL: 003 patch must not install a periodic refresh-lan-topology cron" >&2
+  exit 1
 fi
 
 echo "PASS: test_openwrt_mcp_package.sh"

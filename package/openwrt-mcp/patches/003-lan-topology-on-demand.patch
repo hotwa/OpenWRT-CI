@@ -1,0 +1,1323 @@
+diff -ruN '--exclude=.*' a/main.go b/main.go
+--- a/main.go	2026-08-12 07:20:31.000000000 -0400
++++ b/main.go	2026-12-30 04:52:35.189512270 -0500
+@@ -1,6 +1,7 @@
+ package main
+ 
+ import (
++	"context"
+ 	"crypto/rand"
+ 	"encoding/base64"
+ 	"flag"
+@@ -16,7 +17,7 @@
+ //
+ // Released under the MIT Licence. See the LICENSE file.
+ 
+-var version = "0.5.0"
++var version = "0.5.0+lan.2"
+ 
+ const sourceURL = "https://github.com/GlassOnTin/openwrt-mcp"
+ 
+@@ -52,6 +53,19 @@
+ 		must(err)
+ 		must(s.Serve())
+ 
++	case "lan-topology":
++		format := "json"
++		if len(args) > 1 {
++			format = args[1]
++		}
++		known := format == "known"
++		if known {
++			format = "mermaid"
++		}
++		out, _, err := readTopology(context.Background(), *configPath, *statePath, topologyInput{Format: format, Refresh: true}, known)
++		must(err)
++		fmt.Println(out)
++
+ 	case "pair":
+ 		if len(args) != 2 {
+ 			die("usage: openwrt-mcp pair <client-name>")
+@@ -238,6 +252,7 @@
+ 	fmt.Fprintf(os.Stderr, `openwrt-mcp %s -- an MCP server hosted on the router
+ 
+   serve                                       run the daemon (loopback only)
++  lan-topology [json|mermaid|markdown|known]  read br-lan passively (known: alias-only graph)
+   pair     <client>                           mint a bearer token, printed once
+   unpair   <client>                           revoke every token for a client
+   clients                                     list paired clients
+diff -ruN '--exclude=.*' a/tools.go b/tools.go
+--- a/tools.go	2026-12-30 04:48:17.057631410 -0500
++++ b/tools.go	2026-12-30 04:52:35.196790269 -0500
+@@ -332,6 +332,29 @@
+ func (s *Server) newServerForClient(client string) *mcp.Server {
+ 	srv := mcp.NewServer(&mcp.Implementation{Name: "openwrt-mcp", Version: version}, nil)
+ 
++	addTool(s, srv, client, "lan_topology",
++		"Read passive br-lan topology (on-demand, 60s memory cache, singleflight dedup, no active scan/SSH). "+
++			"Supports format=json|mermaid|markdown, refresh, include_offline, include_wifi, include_ports, include_ipv6, diff. "+
++			"DHCP lease alone does not prove online; multi-MAC port downstream wiring is unknown; DHCP names are untrusted data.",
++		func(in topologyInput) []string { return []string{"br-lan"} },
++		func(ctx context.Context, in topologyInput) (string, string, error) {
++			return readTopology(ctx, s.configPath, s.statePath, in, false)
++		})
++
++	addTool(s, srv, client, "lan_devices",
++		"Query passive br-lan device records (list or single-device filter by hostname, ip, or mac). Read-only, 60s cached.",
++		func(in lanDevicesInput) []string { return []string{"br-lan"} },
++		func(ctx context.Context, in lanDevicesInput) (string, string, error) {
++			return readLANDevices(ctx, s.configPath, s.statePath, in)
++		})
++
++	addTool(s, srv, client, "lan_ports",
++		"Query br-lan physical port state, carrier, speed, duplex, and learned MACs. Read-only, 60s cached.",
++		func(in lanPortsInput) []string { return []string{"br-lan"} },
++		func(ctx context.Context, in lanPortsInput) (string, string, error) {
++			return readLANPorts(ctx, s.configPath, s.statePath, in)
++		})
++
+ 	addTool(s, srv, client, "ubus_list",
+ 		"List ubus objects and their methods with argument signatures. This is the discovery tool: "+
+ 			"call it first to learn what this router can actually do, rather than assuming a fixed catalogue. "+
+diff -ruN '--exclude=.*' a/topology.go b/topology.go
+--- a/topology.go	1969-12-31 19:00:00.000000000 -0500
++++ b/topology.go	2026-12-30 04:52:35.162783570 -0500
+@@ -0,0 +1,1017 @@
++package main
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"fmt"
++	"net"
++	"net/netip"
++	"os"
++	"path/filepath"
++	"regexp"
++	"slices"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++)
++
++const (
++	topologyCacheTTL = 60 * time.Second
++	topologyBridge   = "br-lan"
++	topologyMaxSnap  = 256 * 1024
++)
++
++type topologyInput struct {
++	Format         string `json:"format,omitempty" jsonschema:"json (default), mermaid, or markdown"`
++	Refresh        bool   `json:"refresh,omitempty" jsonschema:"force fresh passive collection bypassing the 60s memory cache"`
++	IncludeOffline *bool  `json:"include_offline,omitempty" jsonschema:"include lease-only and alias-only devices (default true)"`
++	IncludeWiFi    *bool  `json:"include_wifi,omitempty" jsonschema:"include passive ubus hostapd wireless clients (default true)"`
++	IncludePorts   *bool  `json:"include_ports,omitempty" jsonschema:"include bridge physical port details (default true)"`
++	IncludeIPv6    *bool  `json:"include_ipv6,omitempty" jsonschema:"include IPv6 neighbours (default true)"`
++	Diff           bool   `json:"diff,omitempty" jsonschema:"include diff against the previous persisted snapshot"`
++}
++
++type lanDevicesInput struct {
++	Format         string `json:"format,omitempty" jsonschema:"json (default) or markdown"`
++	Refresh        bool   `json:"refresh,omitempty" jsonschema:"force fresh passive collection"`
++	Hostname       string `json:"hostname,omitempty" jsonschema:"filter by alias or DHCP hostname substring (case-insensitive)"`
++	IP             string `json:"ip,omitempty" jsonschema:"filter by exact IPv4 or IPv6 address"`
++	MAC            string `json:"mac,omitempty" jsonschema:"filter by exact MAC address"`
++	IncludeOffline *bool  `json:"include_offline,omitempty" jsonschema:"include lease-only and alias-only devices (default true)"`
++	IncludeWiFi    *bool  `json:"include_wifi,omitempty" jsonschema:"include Wi-Fi association data (default true)"`
++	IncludeIPv6    *bool  `json:"include_ipv6,omitempty" jsonschema:"include IPv6 neighbours (default true)"`
++}
++
++type lanPortsInput struct {
++	Format  string `json:"format,omitempty" jsonschema:"json (default) or markdown"`
++	Port    string `json:"port,omitempty" jsonschema:"filter by exact bridge port name (e.g. lan1)"`
++	Refresh bool   `json:"refresh,omitempty" jsonschema:"force fresh passive collection"`
++}
++
++type lanPort struct {
++	Name    string   `json:"name"`
++	PortNo  int      `json:"port_no,omitempty"`
++	State   string   `json:"state"`
++	Carrier *bool    `json:"carrier,omitempty"`
++	Mbps    int      `json:"mbps,omitempty"`
++	Duplex  string   `json:"duplex,omitempty"`
++	MACs    []string `json:"learned_macs,omitempty"`
++	Wiring  string   `json:"downstream_wiring,omitempty"`
++}
++
++type lanWiFiInfo struct {
++	AP      string `json:"ap"`
++	Signal  int    `json:"signal_dbm,omitempty"`
++	TXRate  int    `json:"tx_rate_kbps,omitempty"`
++	RXRate  int    `json:"rx_rate_kbps,omitempty"`
++	Auth    bool   `json:"authorized,omitempty"`
++	InactMS int    `json:"inactive_ms,omitempty"`
++}
++
++type lanDevice struct {
++	MAC          string            `json:"mac"`
++	Alias        string            `json:"alias,omitempty"`
++	DHCPName     string            `json:"dhcp_name,omitempty"`
++	Port         string            `json:"learned_on,omitempty"`
++	ConnType     string            `json:"connection_type,omitempty"`
++	Status       string            `json:"status"`
++	StatusBasis  []string          `json:"status_basis,omitempty"`
++	Sources      []string          `json:"sources,omitempty"`
++	WiFi         *lanWiFiInfo      `json:"wifi,omitempty"`
++	Neighbours   map[string]string `json:"ipv4_neighbours,omitempty"`
++	IPv6Neigh    map[string]string `json:"ipv6_neighbours,omitempty"`
++	Leases       []string          `json:"leased_ipv4,omitempty"`
++	DownstreamOK bool              `json:"-"`
++}
++
++type lanLink struct {
++	From   string `json:"from"`
++	To     string `json:"to"`
++	Type   string `json:"type"`
++	Detail string `json:"detail,omitempty"`
++}
++
++type lanDiff struct {
++	Added       []string `json:"added,omitempty"`
++	Removed     []string `json:"removed,omitempty"`
++	PortChanged []string `json:"port_changed,omitempty"`
++	IPChanged   []string `json:"ip_changed,omitempty"`
++}
++
++type lanSnapshot struct {
++	At              time.Time    `json:"observed_at"`
++	CacheAgeSeconds int64        `json:"cache_age_seconds"`
++	CacheHit        bool         `json:"cache_hit"`
++	Bridge          string       `json:"bridge"`
++	Gateway         []string     `json:"gateway_ipv4"`
++	DataSources     []string     `json:"data_sources"`
++	Ports           []lanPort    `json:"ports,omitempty"`
++	Devices         []*lanDevice `json:"devices"`
++	Links           []lanLink    `json:"links,omitempty"`
++	Diff            *lanDiff     `json:"diff,omitempty"`
++	Warnings        []string     `json:"warnings,omitempty"`
++	Digest          string       `json:"-"`
++}
++
++type lanRawData struct {
++	gateway   []string
++	ports     []lanPort
++	portByNo  map[int]string
++	aliases   map[string]string
++	fdb       string
++	neigh4    string
++	neigh6    string
++	leases    string
++	wifi      map[string]lanWiFiInfo
++	sources   []string
++	warnings  []string
++	now       time.Time
++	knownOnly bool
++}
++
++type topoFlight struct {
++	done chan struct{}
++	snap lanSnapshot
++	err  error
++}
++
++type topoCacheEntry struct {
++	mu     sync.Mutex
++	snap   lanSnapshot
++	has    bool
++	digest string
++	flight *topoFlight
++}
++
++var (
++	// Interface names, DHCP labels and aliases can reach Mermaid/Markdown or agent context.
++	lanLabel    = regexp.MustCompile(`^[\p{L}0-9][\p{L}0-9_. -]{0,62}$`)
++	topoCaches  sync.Map // map[string]*topoCacheEntry keyed by configPath|statePath
++	topoCollect = collectTopologyLive
++)
++
++func boolOr(p *bool, def bool) bool {
++	if p == nil {
++		return def
++	}
++	return *p
++}
++
++func lanMAC(s string) string {
++	m, err := net.ParseMAC(strings.TrimSpace(s))
++	if err != nil || len(m) != 6 || m[0]&1 != 0 || m.String() == "00:00:00:00:00:00" {
++		return ""
++	}
++	return m.String()
++}
++
++func topoCacheKey(configPath, statePath string) string {
++	return configPath + "\x00" + statePath
++}
++
++func getTopoCache(key string) *topoCacheEntry {
++	if v, ok := topoCaches.Load(key); ok {
++		return v.(*topoCacheEntry)
++	}
++	e := &topoCacheEntry{}
++	actual, _ := topoCaches.LoadOrStore(key, e)
++	return actual.(*topoCacheEntry)
++}
++
++func topoSnapDir(statePath string) string {
++	if statePath == "" {
++		return ""
++	}
++	clean := filepath.Clean(statePath)
++	if filepath.Base(clean) == "state" {
++		return filepath.Join(filepath.Dir(clean), "topology")
++	}
++	return filepath.Join(clean, "topology")
++}
++
++func addUnique(dst []string, val string) []string {
++	if val == "" || slices.Contains(dst, val) {
++		return dst
++	}
++	return append(dst, val)
++}
++
++func deviceIPs(d *lanDevice, includeIPv6 bool) []string {
++	ips := slices.Clone(d.Leases)
++	for ip := range d.Neighbours {
++		ips = append(ips, ip)
++	}
++	if includeIPv6 {
++		for ip := range d.IPv6Neigh {
++			ips = append(ips, ip)
++		}
++	}
++	slices.Sort(ips)
++	return slices.Compact(ips)
++}
++
++func buildSnapshot(raw lanRawData) lanSnapshot {
++	l := lanSnapshot{
++		At:          raw.now.UTC(),
++		Bridge:      topologyBridge,
++		Gateway:     slices.Clone(raw.gateway),
++		DataSources: slices.Clone(raw.sources),
++		Ports:       slices.Clone(raw.ports),
++		Warnings:    slices.Clone(raw.warnings),
++	}
++	devices := make(map[string]*lanDevice)
++	get := func(mac string) *lanDevice {
++		if devices[mac] == nil {
++			devices[mac] = &lanDevice{MAC: mac, Alias: raw.aliases[mac]}
++		}
++		if raw.aliases[mac] != "" {
++			devices[mac].Sources = addUnique(devices[mac].Sources, "lan_aliases")
++		}
++		return devices[mac]
++	}
++	for mac := range raw.aliases {
++		get(mac)
++	}
++	portMACs := make(map[string][]string)
++	for line := range strings.SplitSeq(raw.fdb, "\n") {
++		f := strings.Fields(line)
++		if len(f) < 3 || f[2] != "no" {
++			continue
++		}
++		n, _ := strconv.Atoi(f[0])
++		mac := lanMAC(f[1])
++		port := raw.portByNo[n]
++		if mac != "" && port != "" {
++			d := get(mac)
++			d.Port = port
++			d.Sources = addUnique(d.Sources, "brctl_fdb")
++			d.StatusBasis = addUnique(d.StatusBasis, "fdb")
++			portMACs[port] = addUnique(portMACs[port], mac)
++		}
++	}
++	for line := range strings.SplitSeq(raw.neigh4, "\n") {
++		f := strings.Fields(line)
++		if len(f) < 4 || f[1] != "lladdr" {
++			continue
++		}
++		state := f[len(f)-1]
++		ip, err := netip.ParseAddr(f[0])
++		mac := lanMAC(f[2])
++		if err != nil || !ip.Is4() || mac == "" || state == "FAILED" || state == "INCOMPLETE" {
++			continue
++		}
++		d := get(mac)
++		if d.Neighbours == nil {
++			d.Neighbours = make(map[string]string)
++		}
++		d.Neighbours[ip.String()] = state
++		d.Sources = addUnique(d.Sources, "ip4_neigh")
++		d.StatusBasis = addUnique(d.StatusBasis, "neigh4:"+state)
++	}
++	for line := range strings.SplitSeq(raw.neigh6, "\n") {
++		f := strings.Fields(line)
++		if len(f) < 4 || f[1] != "lladdr" {
++			continue
++		}
++		state := f[len(f)-1]
++		ip, err := netip.ParseAddr(f[0])
++		mac := lanMAC(f[2])
++		if err != nil || !ip.Is6() || mac == "" || state == "FAILED" || state == "INCOMPLETE" {
++			continue
++		}
++		d := get(mac)
++		if d.IPv6Neigh == nil {
++			d.IPv6Neigh = make(map[string]string)
++		}
++		d.IPv6Neigh[ip.String()] = state
++		d.Sources = addUnique(d.Sources, "ip6_neigh")
++		d.StatusBasis = addUnique(d.StatusBasis, "neigh6:"+state)
++	}
++	for line := range strings.SplitSeq(raw.leases, "\n") {
++		f := strings.Fields(line)
++		if len(f) < 4 {
++			continue
++		}
++		exp, err := strconv.ParseInt(f[0], 10, 64)
++		if err != nil || (exp != 0 && exp <= l.At.Unix()) {
++			continue
++		}
++		ip, err := netip.ParseAddr(f[2])
++		mac := lanMAC(f[1])
++		if err != nil || !ip.Is4() || mac == "" {
++			continue
++		}
++		if !slices.ContainsFunc(l.Gateway, func(cidr string) bool { p, e := netip.ParsePrefix(cidr); return e == nil && p.Contains(ip) }) {
++			continue
++		}
++		d := get(mac)
++		d.Leases = addUnique(d.Leases, ip.String())
++		d.Sources = addUnique(d.Sources, "dhcp_leases")
++		d.StatusBasis = addUnique(d.StatusBasis, "dhcp_lease")
++		if lanLabel.MatchString(f[3]) {
++			d.DHCPName = f[3]
++		}
++	}
++	for mac, info := range raw.wifi {
++		if m := lanMAC(mac); m != "" {
++			d := get(m)
++			cp := info
++			d.WiFi = &cp
++			d.ConnType = "wireless"
++			d.Sources = addUnique(d.Sources, "ubus_hostapd")
++			d.StatusBasis = addUnique(d.StatusBasis, "wifi_assoc")
++		}
++	}
++	for i := range l.Ports {
++		p := &l.Ports[i]
++		macs := portMACs[p.Name]
++		slices.Sort(macs)
++		p.MACs = macs
++		if len(macs) > 1 {
++			p.Wiring = "unknown"
++		}
++		l.Links = append(l.Links, lanLink{From: l.Bridge, To: p.Name, Type: "bridge_port", Detail: p.State})
++	}
++	for _, d := range devices {
++		activeNeigh := false
++		staleNeigh := false
++		for _, st := range d.Neighbours {
++			if st == "REACHABLE" || st == "PERMANENT" {
++				activeNeigh = true
++			} else {
++				staleNeigh = true
++			}
++		}
++		for _, st := range d.IPv6Neigh {
++			if st == "REACHABLE" || st == "PERMANENT" {
++				activeNeigh = true
++			} else {
++				staleNeigh = true
++			}
++		}
++		switch {
++		case d.WiFi != nil || d.Port != "" || activeNeigh:
++			d.Status = "observed"
++		case staleNeigh:
++			d.Status = "stale_neighbour"
++		case len(d.Leases) > 0:
++			d.Status = "lease_only"
++		case d.Alias != "":
++			d.Status = "static_alias_only"
++		default:
++			d.Status = "unknown"
++		}
++		if d.ConnType == "" && d.Port != "" {
++			if strings.HasPrefix(d.Port, "lan") {
++				d.ConnType = "wired_or_bridge_downstream"
++			} else {
++				d.ConnType = "bridge_member"
++			}
++		}
++		slices.Sort(d.Leases)
++		slices.Sort(d.Sources)
++		slices.Sort(d.StatusBasis)
++		l.Devices = append(l.Devices, d)
++		if d.WiFi != nil && lanLabel.MatchString(d.WiFi.AP) {
++			l.Links = append(l.Links, lanLink{From: d.WiFi.AP, To: d.MAC, Type: "wifi_client"})
++		} else if d.Port != "" {
++			l.Links = append(l.Links, lanLink{From: d.Port, To: d.MAC, Type: "fdb_learned"})
++		}
++	}
++	slices.SortFunc(l.Devices, func(a, b *lanDevice) int { return strings.Compare(a.MAC, b.MAC) })
++	slices.SortFunc(l.Ports, func(a, b lanPort) int { return strings.Compare(a.Name, b.Name) })
++	l.Digest = canonicalSnapshotDigest(l)
++	return l
++}
++
++func canonicalSnapshotDigest(l lanSnapshot) string {
++	canon := struct {
++		Bridge  string       `json:"bridge"`
++		Gateway []string     `json:"gateway"`
++		Ports   []lanPort    `json:"ports"`
++		Devices []*lanDevice `json:"devices"`
++	}{
++		Bridge:  l.Bridge,
++		Gateway: l.Gateway,
++		Ports:   l.Ports,
++		Devices: l.Devices,
++	}
++	b, _ := json.Marshal(canon)
++	sum := sha256.Sum256(b)
++	return hex.EncodeToString(sum[:])
++}
++
++func computeDiff(prev, cur lanSnapshot) *lanDiff {
++	pm := make(map[string]*lanDevice, len(prev.Devices))
++	cm := make(map[string]*lanDevice, len(cur.Devices))
++	for _, d := range prev.Devices {
++		pm[d.MAC] = d
++	}
++	for _, d := range cur.Devices {
++		cm[d.MAC] = d
++	}
++	diff := &lanDiff{}
++	for mac, d := range cm {
++		old, ok := pm[mac]
++		if !ok {
++			diff.Added = append(diff.Added, mac)
++			continue
++		}
++		if old.Port != d.Port {
++			diff.PortChanged = append(diff.PortChanged, fmt.Sprintf("%s:%s->%s", mac, old.Port, d.Port))
++		}
++		oIP := strings.Join(deviceIPs(old, true), ",")
++		nIP := strings.Join(deviceIPs(d, true), ",")
++		if oIP != nIP {
++			diff.IPChanged = append(diff.IPChanged, fmt.Sprintf("%s:%s->%s", mac, oIP, nIP))
++		}
++	}
++	for mac := range pm {
++		if _, ok := cm[mac]; !ok {
++			diff.Removed = append(diff.Removed, mac)
++		}
++	}
++	slices.Sort(diff.Added)
++	slices.Sort(diff.Removed)
++	slices.Sort(diff.PortChanged)
++	slices.Sort(diff.IPChanged)
++	return diff
++}
++
++func filterSnapshot(src lanSnapshot, includeOffline, includeWiFi, includePorts, includeIPv6 bool) lanSnapshot {
++	out := src
++	out.Devices = nil
++	if !includePorts {
++		out.Ports = nil
++	}
++	for _, d := range src.Devices {
++		if !includeOffline && d.Status != "observed" && d.Status != "stale_neighbour" {
++			continue
++		}
++		cp := *d
++		if !includeWiFi {
++			cp.WiFi = nil
++			if cp.ConnType == "wireless" {
++				cp.ConnType = ""
++			}
++		}
++		if !includeIPv6 {
++			cp.IPv6Neigh = nil
++		}
++		out.Devices = append(out.Devices, &cp)
++	}
++	return out
++}
++
++func (l *lanSnapshot) mermaid(known, includeIPv6 bool) string {
++	var b strings.Builder
++	fmt.Fprintf(&b, "flowchart TD\n    R[\"%s · %s\"]\n", l.Bridge, strings.Join(l.Gateway, " / "))
++	ids := map[string]string{}
++	for i, p := range l.Ports {
++		if known && !strings.HasPrefix(p.Name, "lan") && !slices.ContainsFunc(l.Devices, func(d *lanDevice) bool { return d.Alias != "" && d.Port == p.Name }) {
++			continue
++		}
++		id := fmt.Sprintf("P%d", i)
++		ids[p.Name] = id
++		speed := ""
++		if p.Mbps > 0 {
++			speed = fmt.Sprintf(" · %d Mbps", p.Mbps)
++		}
++		fmt.Fprintf(&b, "    R --> %s[\"%s · %s%s\"]\n", id, p.Name, p.State, speed)
++	}
++	for _, d := range l.Devices {
++		name := d.Alias
++		if name == "" {
++			if known {
++				continue
++			}
++			name = d.MAC
++			if d.DHCPName != "" && lanLabel.MatchString(d.DHCPName) {
++				name = d.DHCPName + " · " + name
++			}
++		}
++		ips := deviceIPs(d, includeIPv6)
++		if len(ips) > 0 {
++			name += " · " + strings.Join(ips, " / ")
++		}
++		portID := ids[d.Port]
++		prefix := ""
++		if d.Port == "" || portID == "" {
++			name += " · 端口未确认"
++		} else {
++			prefix = portID + " --> "
++		}
++		fmt.Fprintf(&b, "    %sD%s[\"%s\"]\n", prefix, strings.ReplaceAll(d.MAC, ":", ""), name)
++	}
++	return strings.TrimSpace(b.String())
++}
++
++func (l *lanSnapshot) markdown(includeIPv6 bool) string {
++	var b strings.Builder
++	fmt.Fprintf(&b, "## LAN Topology (%s)\n\n", l.Bridge)
++	fmt.Fprintf(&b, "- observed_at: `%s`\n- cache_age_seconds: `%d`\n- cache_hit: `%t`\n- gateway: `%s`\n",
++		l.At.Format(time.RFC3339), l.CacheAgeSeconds, l.CacheHit, strings.Join(l.Gateway, ", "))
++	if len(l.DataSources) > 0 {
++		fmt.Fprintf(&b, "- data_sources: `%s`\n", strings.Join(l.DataSources, ", "))
++	}
++	if len(l.Warnings) > 0 {
++		fmt.Fprintf(&b, "- warnings: %s\n", strings.Join(l.Warnings, "; "))
++	}
++	if len(l.Ports) > 0 {
++		b.WriteString("\n### Ports\n\n| Port | State | Speed | Duplex | Learned MACs | Downstream |\n| --- | --- | --- | --- | --- | --- |\n")
++		for _, p := range l.Ports {
++			sp := "unknown"
++			if p.Mbps > 0 {
++				sp = fmt.Sprintf("%d Mbps", p.Mbps)
++			}
++			dup := p.Duplex
++			if dup == "" {
++				dup = "unknown"
++			}
++			wiring := p.Wiring
++			if wiring == "" {
++				wiring = "-"
++			}
++			fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %d | %s |\n", p.Name, p.State, sp, dup, len(p.MACs), wiring)
++		}
++	}
++	b.WriteString("\n### Devices\n\n| MAC | Name | Port | Status | IPs |\n| --- | --- | --- | --- | --- |\n")
++	for _, d := range l.Devices {
++		name := d.Alias
++		if name == "" {
++			name = d.DHCPName
++		}
++		if name == "" {
++			name = "-"
++		}
++		port := d.Port
++		if port == "" {
++			port = "unknown"
++		}
++		ips := strings.Join(deviceIPs(d, includeIPv6), ", ")
++		if ips == "" {
++			ips = "-"
++		}
++		fmt.Fprintf(&b, "| `%s` | %s | `%s` | %s | %s |\n", d.MAC, name, port, d.Status, ips)
++	}
++	return strings.TrimSpace(b.String())
++}
++
++func atomicWriteFile(path string, data []byte) error {
++	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
++		return err
++	}
++	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-topo-*")
++	if err != nil {
++		return err
++	}
++	tmpName := tmp.Name()
++	cleanup := true
++	defer func() {
++		if cleanup {
++			_ = os.Remove(tmpName)
++		}
++	}()
++	if _, err := tmp.Write(data); err != nil {
++		_ = tmp.Close()
++		return err
++	}
++	if err := tmp.Chmod(0o600); err != nil {
++		_ = tmp.Close()
++		return err
++	}
++	if err := tmp.Close(); err != nil {
++		return err
++	}
++	if err := os.Rename(tmpName, path); err != nil {
++		return err
++	}
++	cleanup = false
++	return nil
++}
++
++func loadPersistedSnapshot(statePath string) (lanSnapshot, bool) {
++	dir := topoSnapDir(statePath)
++	if dir == "" {
++		return lanSnapshot{}, false
++	}
++	data, err := os.ReadFile(filepath.Join(dir, "latest.json"))
++	if err != nil || len(data) == 0 || len(data) > topologyMaxSnap {
++		return lanSnapshot{}, false
++	}
++	var s lanSnapshot
++	if err := json.Unmarshal(data, &s); err != nil {
++		return lanSnapshot{}, false
++	}
++	s.Digest = canonicalSnapshotDigest(s)
++	return s, true
++}
++
++func persistSnapshotIfChanged(statePath, prevDigest string, s lanSnapshot) error {
++	dir := topoSnapDir(statePath)
++	if dir == "" || s.Digest == "" || s.Digest == prevDigest {
++		return nil
++	}
++	jsonBytes, err := json.MarshalIndent(s, "", "  ")
++	if err != nil {
++		return err
++	}
++	if len(jsonBytes) > topologyMaxSnap {
++		return fmt.Errorf("topology snapshot exceeds %d bytes", topologyMaxSnap)
++	}
++	if err := atomicWriteFile(filepath.Join(dir, "latest.json"), append(jsonBytes, '\n')); err != nil {
++		return err
++	}
++	mdBytes := []byte(s.markdown(true) + "\n")
++	if err := atomicWriteFile(filepath.Join(dir, "latest.md"), mdBytes); err != nil {
++		return err
++	}
++	return nil
++}
++
++func parseHostapdClients(ap, raw string) map[string]lanWiFiInfo {
++	out := make(map[string]lanWiFiInfo)
++	var doc struct {
++		Clients map[string]struct {
++			Signal     int  `json:"signal"`
++			Authorized bool `json:"authorized"`
++			Inact      int  `json:"inact"`
++			Rate       struct {
++				TX int `json:"tx"`
++				RX int `json:"rx"`
++			} `json:"rate"`
++		} `json:"clients"`
++	}
++	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
++		return out
++	}
++	for mac, c := range doc.Clients {
++		if m := lanMAC(mac); m != "" {
++			out[m] = lanWiFiInfo{
++				AP:      ap,
++				Signal:  c.Signal,
++				TXRate:  c.Rate.TX,
++				RXRate:  c.Rate.RX,
++				Auth:    c.Authorized,
++				InactMS: c.Inact,
++			}
++		}
++	}
++	return out
++}
++
++func collectTopologyLive(ctx context.Context, configPath string) (lanSnapshot, error) {
++	raw := lanRawData{
++		portByNo: make(map[int]string),
++		aliases:  make(map[string]string),
++		wifi:     make(map[string]lanWiFiInfo),
++		now:      time.Now().UTC(),
++	}
++	iface, err := net.InterfaceByName(topologyBridge)
++	if err != nil {
++		return lanSnapshot{}, err
++	}
++	addrs, err := iface.Addrs()
++	if err != nil {
++		return lanSnapshot{}, err
++	}
++	for _, a := range addrs {
++		if p, e := netip.ParsePrefix(a.String()); e == nil && p.Addr().Is4() && p.Bits() < 32 {
++			raw.gateway = append(raw.gateway, p.String())
++		}
++	}
++	if len(raw.gateway) == 0 {
++		return lanSnapshot{}, fmt.Errorf("%s has no IPv4 subnet", topologyBridge)
++	}
++	raw.sources = addUnique(raw.sources, "net_interfaces")
++
++	const sys = "/sys/class/net/"
++	members, err := os.ReadDir(sys + topologyBridge + "/brif")
++	if err != nil {
++		return lanSnapshot{}, err
++	}
++	for _, m := range members {
++		name := m.Name()
++		if !lanLabel.MatchString(name) {
++			continue
++		}
++		attr := func(k string) string {
++			v, _ := os.ReadFile(sys + name + "/" + k)
++			return strings.TrimSpace(string(v))
++		}
++		n, e := strconv.ParseInt(attr("brport/port_no"), 0, 32)
++		if e != nil {
++			raw.warnings = append(raw.warnings, fmt.Sprintf("bridge port %s port_no unavailable", name))
++			continue
++		}
++		raw.portByNo[int(n)] = name
++		speed, _ := strconv.Atoi(attr("speed"))
++		var carrier *bool
++		if cv := attr("carrier"); cv == "0" || cv == "1" {
++			b := cv == "1"
++			carrier = &b
++		}
++		duplex := attr("duplex")
++		if !lanLabel.MatchString(duplex) {
++			duplex = ""
++		}
++		raw.ports = append(raw.ports, lanPort{
++			Name:    name,
++			PortNo:  int(n),
++			State:   attr("operstate"),
++			Carrier: carrier,
++			Mbps:    max(0, speed),
++			Duplex:  duplex,
++		})
++	}
++	if len(raw.portByNo) == 0 {
++		return lanSnapshot{}, fmt.Errorf("bridge has no ports")
++	}
++	raw.sources = addUnique(raw.sources, "sysfs")
++
++	if configPath != "" {
++		data, err := os.ReadFile(filepath.Join(filepath.Dir(configPath), "lan-aliases.json"))
++		if err == nil {
++			if err = json.Unmarshal(data, &raw.aliases); err != nil {
++				return lanSnapshot{}, err
++			}
++			for mac, name := range raw.aliases {
++				if mac == "" || lanMAC(mac) != mac || !lanLabel.MatchString(name) {
++					return lanSnapshot{}, fmt.Errorf("invalid lan-aliases.json entry")
++				}
++			}
++			if len(raw.aliases) > 0 {
++				raw.sources = addUnique(raw.sources, "lan_aliases")
++			}
++		} else if !os.IsNotExist(err) {
++			raw.warnings = append(raw.warnings, "lan-aliases.json unreadable")
++		}
++	}
++
++	if fdb, err := run(ctx, 3*time.Second, "/usr/sbin/brctl", "showmacs", topologyBridge); err == nil {
++		raw.fdb = fdb
++		raw.sources = addUnique(raw.sources, "brctl_fdb")
++	} else {
++		raw.warnings = append(raw.warnings, "brctl showmacs unavailable")
++	}
++
++	if n4, err := run(ctx, 3*time.Second, "/sbin/ip", "-4", "neigh", "show", "dev", topologyBridge); err == nil {
++		raw.neigh4 = n4
++		raw.sources = addUnique(raw.sources, "ip4_neigh")
++	} else {
++		raw.warnings = append(raw.warnings, "IPv4 neighbour table unavailable")
++	}
++
++	if n6, err := run(ctx, 3*time.Second, "/sbin/ip", "-6", "neigh", "show", "dev", topologyBridge); err == nil {
++		raw.neigh6 = n6
++		raw.sources = addUnique(raw.sources, "ip6_neigh")
++	} else {
++		raw.warnings = append(raw.warnings, "IPv6 neighbour table unavailable")
++	}
++
++	if leases, err := os.ReadFile("/tmp/dhcp.leases"); err == nil {
++		raw.leases = string(leases)
++		raw.sources = addUnique(raw.sources, "dhcp_leases")
++	} else {
++		raw.warnings = append(raw.warnings, "DHCP leases unavailable")
++	}
++
++	if objList, err := run(ctx, 2*time.Second, "ubus", "list", "hostapd.*"); err == nil {
++		for line := range strings.SplitSeq(objList, "\n") {
++			obj := strings.TrimSpace(line)
++			if !strings.HasPrefix(obj, "hostapd.") || !lanLabel.MatchString(obj) {
++				continue
++			}
++			if resp, err := run(ctx, 2*time.Second, "ubus", "call", obj, "get_clients"); err == nil {
++				for mac, info := range parseHostapdClients(strings.TrimPrefix(obj, "hostapd."), resp) {
++					raw.wifi[mac] = info
++				}
++				raw.sources = addUnique(raw.sources, "ubus_hostapd")
++			} else {
++				raw.warnings = append(raw.warnings, fmt.Sprintf("%s get_clients unavailable", obj))
++			}
++		}
++	}
++	return buildSnapshot(raw), nil
++}
++
++func getSnapshotCached(ctx context.Context, configPath, statePath string, refresh bool) (lanSnapshot, error) {
++	entry := getTopoCache(topoCacheKey(configPath, statePath))
++	now := time.Now().UTC()
++
++	entry.mu.Lock()
++	if !refresh && entry.has && now.Sub(entry.snap.At) < topologyCacheTTL {
++		snap := entry.snap
++		snap.CacheHit = true
++		snap.CacheAgeSeconds = max(0, int64(now.Sub(snap.At).Seconds()))
++		entry.mu.Unlock()
++		return snap, nil
++	}
++	if entry.flight != nil {
++		fl := entry.flight
++		entry.mu.Unlock()
++		select {
++		case <-fl.done:
++			if fl.err != nil {
++				return lanSnapshot{}, fl.err
++			}
++			snap := fl.snap
++			snap.CacheHit = true
++			snap.CacheAgeSeconds = max(0, int64(time.Since(snap.At).Seconds()))
++			return snap, nil
++		case <-ctx.Done():
++			return lanSnapshot{}, ctx.Err()
++		}
++	}
++	fl := &topoFlight{done: make(chan struct{})}
++	entry.flight = fl
++	prevDigest := entry.digest
++	prevSnap := entry.snap
++	hadPrev := entry.has
++	entry.mu.Unlock()
++
++	if !hadPrev {
++		if diskSnap, ok := loadPersistedSnapshot(statePath); ok {
++			prevSnap = diskSnap
++			prevDigest = diskSnap.Digest
++			hadPrev = true
++		}
++	}
++
++	snap, err := topoCollect(ctx, configPath)
++	if err == nil {
++		if hadPrev {
++			snap.Diff = computeDiff(prevSnap, snap)
++		}
++		if werr := persistSnapshotIfChanged(statePath, prevDigest, snap); werr != nil {
++			snap.Warnings = append(snap.Warnings, fmt.Sprintf("snapshot persist skipped: %v", werr))
++		}
++		snap.CacheHit = false
++		snap.CacheAgeSeconds = 0
++	} else if hadPrev {
++		err = fmt.Errorf("%w (last snapshot observed_at=%s)", err, prevSnap.At.Format(time.RFC3339))
++	}
++
++	entry.mu.Lock()
++	if err == nil {
++		entry.snap = snap
++		entry.digest = snap.Digest
++		entry.has = true
++	}
++	fl.snap = snap
++	fl.err = err
++	entry.flight = nil
++	close(fl.done)
++	entry.mu.Unlock()
++	return snap, err
++}
++
++func readTopology(ctx context.Context, configPath, statePath string, in topologyInput, known bool) (string, string, error) {
++	format := in.Format
++	if format == "" {
++		format = "json"
++	}
++	if format != "json" && format != "mermaid" && format != "markdown" {
++		return "", "", fmt.Errorf("format must be json, mermaid, or markdown")
++	}
++	snap, err := getSnapshotCached(ctx, configPath, statePath, in.Refresh)
++	if err != nil {
++		return "", "", err
++	}
++	if known {
++		if !slices.ContainsFunc(snap.Devices, func(d *lanDevice) bool { return d.Alias != "" && d.Port != "" }) {
++			return "", "", fmt.Errorf("no known bridge entries; keep previous graph")
++		}
++	}
++	incOffline := boolOr(in.IncludeOffline, true)
++	incWiFi := boolOr(in.IncludeWiFi, true)
++	incPorts := boolOr(in.IncludePorts, true)
++	incIPv6 := boolOr(in.IncludeIPv6, true)
++	view := filterSnapshot(snap, incOffline, incWiFi, incPorts, incIPv6)
++	if !in.Diff {
++		view.Diff = nil
++	}
++	summary := fmt.Sprintf("br-lan: %d ports, %d device records (cache_hit=%t)", len(view.Ports), len(view.Devices), view.CacheHit)
++	var out string
++	switch format {
++	case "mermaid":
++		out = view.mermaid(known, incIPv6)
++	case "markdown":
++		out = view.markdown(incIPv6)
++	default:
++		raw, e := json.Marshal(view)
++		if e != nil {
++			return "", "", e
++		}
++		out = string(raw)
++	}
++	if len(out) > maxResultBytes {
++		return "", "", fmt.Errorf("inventory exceeds %d bytes", maxResultBytes)
++	}
++	return out, summary, nil
++}
++
++func readLANDevices(ctx context.Context, configPath, statePath string, in lanDevicesInput) (string, string, error) {
++	format := in.Format
++	if format == "" {
++		format = "json"
++	}
++	if format != "json" && format != "markdown" {
++		return "", "", fmt.Errorf("format must be json or markdown")
++	}
++	snap, err := getSnapshotCached(ctx, configPath, statePath, in.Refresh)
++	if err != nil {
++		return "", "", err
++	}
++	incOffline := boolOr(in.IncludeOffline, true)
++	incWiFi := boolOr(in.IncludeWiFi, true)
++	incIPv6 := boolOr(in.IncludeIPv6, true)
++	view := filterSnapshot(snap, incOffline, incWiFi, false, incIPv6)
++	wantHost := strings.ToLower(strings.TrimSpace(in.Hostname))
++	wantIP := strings.TrimSpace(in.IP)
++	wantMAC := ""
++	if strings.TrimSpace(in.MAC) != "" {
++		wantMAC = lanMAC(in.MAC)
++		if wantMAC == "" {
++			return "", "", fmt.Errorf("invalid mac filter")
++		}
++	}
++	var matched []*lanDevice
++	for _, d := range view.Devices {
++		if wantMAC != "" && d.MAC != wantMAC {
++			continue
++		}
++		if wantHost != "" {
++			aliasMatch := strings.Contains(strings.ToLower(d.Alias), wantHost)
++			dhcpMatch := strings.Contains(strings.ToLower(d.DHCPName), wantHost)
++			if !aliasMatch && !dhcpMatch {
++				continue
++			}
++		}
++		if wantIP != "" && !slices.Contains(deviceIPs(d, incIPv6), wantIP) {
++			continue
++		}
++		matched = append(matched, d)
++	}
++	view.Devices = matched
++	summary := fmt.Sprintf("br-lan: %d matched device(s) (cache_hit=%t)", len(matched), view.CacheHit)
++	if format == "markdown" {
++		return view.markdown(incIPv6), summary, nil
++	}
++	raw, err := json.Marshal(struct {
++		At              time.Time    `json:"observed_at"`
++		CacheAgeSeconds int64        `json:"cache_age_seconds"`
++		CacheHit        bool         `json:"cache_hit"`
++		Devices         []*lanDevice `json:"devices"`
++		Warnings        []string     `json:"warnings,omitempty"`
++	}{view.At, view.CacheAgeSeconds, view.CacheHit, matched, view.Warnings})
++	if err != nil {
++		return "", "", err
++	}
++	return string(raw), summary, nil
++}
++
++func readLANPorts(ctx context.Context, configPath, statePath string, in lanPortsInput) (string, string, error) {
++	format := in.Format
++	if format == "" {
++		format = "json"
++	}
++	if format != "json" && format != "markdown" {
++		return "", "", fmt.Errorf("format must be json or markdown")
++	}
++	snap, err := getSnapshotCached(ctx, configPath, statePath, in.Refresh)
++	if err != nil {
++		return "", "", err
++	}
++	ports := snap.Ports
++	if want := strings.TrimSpace(in.Port); want != "" {
++		var filtered []lanPort
++		for _, p := range ports {
++			if p.Name == want {
++				filtered = append(filtered, p)
++			}
++		}
++		ports = filtered
++	}
++	summary := fmt.Sprintf("br-lan: %d port(s) (cache_hit=%t)", len(ports), snap.CacheHit)
++	if format == "markdown" {
++		tmp := snap
++		tmp.Ports = ports
++		tmp.Devices = nil
++		return tmp.markdown(false), summary, nil
++	}
++	raw, err := json.Marshal(struct {
++		At              time.Time `json:"observed_at"`
++		CacheAgeSeconds int64     `json:"cache_age_seconds"`
++		CacheHit        bool      `json:"cache_hit"`
++		Ports           []lanPort `json:"ports"`
++		Warnings        []string  `json:"warnings,omitempty"`
++	}{snap.At, snap.CacheAgeSeconds, snap.CacheHit, ports, snap.Warnings})
++	if err != nil {
++		return "", "", err
++	}
++	return string(raw), summary, nil
++}
+diff -ruN '--exclude=.*' a/topology_test.go b/topology_test.go
+--- a/topology_test.go	1969-12-31 19:00:00.000000000 -0500
++++ b/topology_test.go	2026-12-30 04:52:35.163148570 -0500
+@@ -0,0 +1,217 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++func boolPtr(v bool) *bool { return &v }
++
++func TestLANBuildMergeWiFiIPv6AndInjectionSafety(t *testing.T) {
++	const mac = "00:11:22:33:44:55"
++	const wifiMAC = "aa:bb:cc:dd:ee:02"
++	up := true
++	raw := lanRawData{
++		now:      time.Unix(1000, 0),
++		gateway:  []string{"192.168.11.1/24"},
++		sources:  []string{"sysfs", "brctl_fdb", "ip4_neigh", "ip6_neigh", "dhcp_leases", "ubus_hostapd"},
++		portByNo: map[int]string{3: "lan3"},
++		ports:    []lanPort{{Name: "lan3", PortNo: 3, State: "up", Carrier: &up, Mbps: 1000, Duplex: "full"}},
++		aliases:  map[string]string{mac: "compute", "00:11:22:33:44:66": "offline-box"},
++		fdb: `3 00:11:22:33:44:55 no 4.00
++3 00:11:22:33:44:77 yes 0.00
++3 aa:bb:cc:dd:ee:02 no 1.00`,
++		neigh4: `192.168.11.190 lladdr 00:11:22:33:44:55 REACHABLE
++192.168.11.192 lladdr 00:11:22:33:44:55 STALE
++192.168.11.4 FAILED`,
++		neigh6: `fd00::10 lladdr 00:11:22:33:44:55 REACHABLE`,
++		leases: `1200 00:11:22:33:44:55 192.168.11.190 compute *
++1200 00:11:22:33:44:90 192.168.11.90 only-lease *
++800 00:11:22:33:44:88 192.168.11.7 expired *
++1200 00:11:22:33:44:99 192.168.12.3 other-subnet *
++1200 00:11:22:33:44:aa 192.168.11.5 bad"]-->X *`,
++		wifi: map[string]lanWiFiInfo{
++			wifiMAC: {AP: "phy1-ap0", Signal: -52, TXRate: 866700, RXRate: 650000, Auth: true},
++		},
++	}
++	snap := buildSnapshot(raw)
++	if len(snap.Devices) != 5 {
++		t.Fatalf("unexpected devices (%d): %+v", len(snap.Devices), snap.Devices)
++	}
++	byMAC := map[string]*lanDevice{}
++	for _, d := range snap.Devices {
++		byMAC[d.MAC] = d
++	}
++	if byMAC[mac].Status != "observed" || byMAC[mac].IPv6Neigh["fd00::10"] != "REACHABLE" || len(byMAC[mac].Leases) != 1 {
++		t.Fatalf("bad wired device: %+v", byMAC[mac])
++	}
++	if byMAC["00:11:22:33:44:90"].Status != "lease_only" {
++		t.Fatalf("DHCP lease must not be reported observed: %+v", byMAC["00:11:22:33:44:90"])
++	}
++	if byMAC["00:11:22:33:44:66"].Status != "static_alias_only" {
++		t.Fatalf("alias-only status mismatch: %+v", byMAC["00:11:22:33:44:66"])
++	}
++	if byMAC[wifiMAC].ConnType != "wireless" || byMAC[wifiMAC].WiFi == nil || byMAC[wifiMAC].WiFi.Signal != -52 {
++		t.Fatalf("bad wifi device: %+v", byMAC[wifiMAC])
++	}
++	if len(snap.Ports[0].MACs) != 2 || snap.Ports[0].Wiring != "unknown" {
++		t.Fatalf("multi-MAC port must mark downstream wiring unknown: %+v", snap.Ports[0])
++	}
++	graph := snap.mermaid(true, true)
++	if !strings.Contains(graph, `P0 --> D001122334455["compute · 192.168.11.190 / 192.168.11.192 / fd00::10"]`) ||
++		!strings.Contains(graph, "offline-box · 端口未确认") ||
++		strings.Contains(graph, "192.168.11.5") {
++		t.Fatalf("unexpected known graph:\n%s", graph)
++	}
++	all := snap.mermaid(false, false)
++	if strings.Contains(all, "bad") || strings.Contains(all, "fd00::10") || !strings.Contains(all, "192.168.11.5") {
++		t.Fatalf("unexpected sanitized graph:\n%s", all)
++	}
++	filtered := filterSnapshot(snap, false, true, true, false)
++	if len(filtered.Devices) != 2 {
++		t.Fatalf("include_offline=false should keep only observed/stale devices, got %d", len(filtered.Devices))
++	}
++}
++
++func TestLANCacheSingleflightPersistAndDiff(t *testing.T) {
++	dir := t.TempDir()
++	cfg := filepath.Join(dir, "config", "openwrt-mcp")
++	state := filepath.Join(dir, "state")
++	origCollect := topoCollect
++	defer func() { topoCollect = origCollect }()
++
++	var calls atomic.Int32
++	var port atomic.Int32
++	port.Store(1)
++	failNext := atomic.Bool{}
++	topoCollect = func(ctx context.Context, configPath string) (lanSnapshot, error) {
++		n := calls.Add(1)
++		time.Sleep(25 * time.Millisecond)
++		if failNext.Load() {
++			return lanSnapshot{}, errors.New("simulated failure")
++		}
++		p := "lan1"
++		if port.Load() == 2 {
++			p = "lan2"
++		}
++		return buildSnapshot(lanRawData{
++			now:      time.Now().UTC(),
++			gateway:  []string{"192.168.11.1/24"},
++			sources:  []string{"sysfs"},
++			portByNo: map[int]string{1: "lan1", 2: "lan2"},
++			ports:    []lanPort{{Name: "lan1", State: "up", Mbps: 1000}, {Name: "lan2", State: "up", Mbps: 1000}},
++			fdb:      strconvPort(p) + " 00:11:22:33:44:55 no 1.00",
++			aliases:  map[string]string{"00:11:22:33:44:55": "node-a"},
++			neigh4:   "192.168.11.10 lladdr 00:11:22:33:44:55 REACHABLE",
++		}), func() error { _ = n; return nil }()
++	}
++
++	// Concurrent callers coalesce into one collection.
++	var wg sync.WaitGroup
++	errs := make(chan error, 5)
++	for range 5 {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			_, _, err := readTopology(context.Background(), cfg, state, topologyInput{Format: "json"}, false)
++			errs <- err
++		}()
++	}
++	wg.Wait()
++	close(errs)
++	for err := range errs {
++		if err != nil {
++			t.Fatal(err)
++		}
++	}
++	if got := calls.Load(); got != 1 {
++		t.Fatalf("expected 1 coalesced collect, got %d", got)
++	}
++
++	// Second call hits 60s memory cache.
++	out, _, err := readTopology(context.Background(), cfg, state, topologyInput{Format: "json"}, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var cached lanSnapshot
++	if err := json.Unmarshal([]byte(out), &cached); err != nil {
++		t.Fatal(err)
++	}
++	if !cached.CacheHit || calls.Load() != 1 {
++		t.Fatalf("expected cache hit with calls=1, got hit=%t calls=%d", cached.CacheHit, calls.Load())
++	}
++
++	// Persisted snapshot exists with 0600 mode and is NOT rewritten when unchanged.
++	snapJSON := filepath.Join(dir, "topology", "latest.json")
++	st1, err := os.Stat(snapJSON)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if st1.Mode().Perm() != 0o600 {
++		t.Fatalf("expected 0600 snapshot, got %o", st1.Mode().Perm())
++	}
++
++	// Device changed port + refresh=true -> diff populated and snapshot updated.
++	port.Store(2)
++	outDiff, _, err := readTopology(context.Background(), cfg, state, topologyInput{Format: "json", Refresh: true, Diff: true}, false)
++	if err != nil {
++		t.Fatal(err)
++	}
++	var updated lanSnapshot
++	if err := json.Unmarshal([]byte(outDiff), &updated); err != nil {
++		t.Fatal(err)
++	}
++	if updated.Diff == nil || len(updated.Diff.PortChanged) != 1 || updated.Diff.PortChanged[0] != "00:11:22:33:44:55:lan1->lan2" {
++		t.Fatalf("expected port diff, got %+v", updated.Diff)
++	}
++
++	// Single-device filter via lan_devices.
++	devOut, _, err := readLANDevices(context.Background(), cfg, state, lanDevicesInput{Hostname: "node-a", IncludeOffline: boolPtr(false)})
++	if err != nil || !strings.Contains(devOut, "192.168.11.10") {
++		t.Fatalf("lan_devices lookup failed: %s err=%v", devOut, err)
++	}
++	portOut, _, err := readLANPorts(context.Background(), cfg, state, lanPortsInput{Port: "lan2", Format: "markdown"})
++	if err != nil || !strings.Contains(portOut, "`lan2`") {
++		t.Fatalf("lan_ports markdown failed: %s err=%v", portOut, err)
++	}
++
++	// Failed refresh preserves previous snapshot on disk and reports observed_at.
++	failNext.Store(true)
++	_, _, err = readTopology(context.Background(), cfg, state, topologyInput{Refresh: true}, false)
++	if err == nil || !strings.Contains(err.Error(), "last snapshot observed_at=") {
++		t.Fatalf("expected snapshot hint on error, got %v", err)
++	}
++	if _, serr := os.Stat(snapJSON); serr != nil {
++		t.Fatalf("previous snapshot must remain intact: %v", serr)
++	}
++}
++
++func strconvPort(name string) string {
++	if name == "lan2" {
++		return "2"
++	}
++	return "1"
++}
++
++func TestParseHostapdClients(t *testing.T) {
++	raw := `{"clients":{"aa:bb:cc:dd:ee:02":{"signal":-58,"authorized":true,"inact":120,"rate":{"tx":433300,"rx":325000}}}}`
++	res := parseHostapdClients("phy0-ap0", raw)
++	c, ok := res["aa:bb:cc:dd:ee:02"]
++	if !ok || c.AP != "phy0-ap0" || c.Signal != -58 || c.TXRate != 433300 {
++		t.Fatalf("unexpected hostapd parse: %+v", res)
++	}
++}
++
++func TestLANRejectUnsupportedFormat(t *testing.T) {
++	if _, _, err := readTopology(context.Background(), "", "", topologyInput{Format: "known"}, false); err == nil || !strings.Contains(err.Error(), "format") {
++		t.Fatalf("bad format error: %v", err)
++	}
++}

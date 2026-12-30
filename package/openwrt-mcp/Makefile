@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=openwrt-mcp
 PKG_VERSION:=0.5.0
-PKG_RELEASE:=1
+PKG_RELEASE:=2
 PKG_SOURCE_VERSION:=e6da35333a4fe64d41fbe62879fc159dee7a9f11
 PKG_SOURCE:=v$(PKG_VERSION).tar.gz
 PKG_SOURCE_URL:=https://github.com/GlassOnTin/openwrt-mcp/archive/refs/tags
@@ -36,6 +36,9 @@ define Package/openwrt-mcp/description
   OpenWrt-MCP v0.5.0 pinned upstream source with security patches for
   audit redaction (TOTP code and sensitive UCI values) and 0600 rollback
   snapshots.  Static Go binary, procd-managed, loopback 127.0.0.1:8730 only.
+  Includes on-demand passive LAN topology MCP tools (lan_topology,
+  lan_devices, lan_ports) with 60s singleflight caching and change-only
+  0600 snapshots under /data/agents/openwrt-mcp/topology/.
   Zero-policy/zero-token by default; independent of picoclaw, Node.js,
   Python, Docker, Pi and Multica.
 endef

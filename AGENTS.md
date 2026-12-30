@@ -244,3 +244,11 @@ Always still obtain explicit user approval before triggering `DEPLOY` / flashing
 - Only CPE-5G WiFi B images with `WRT_CPE_5G=true`, `WRT_CPE_IPV6=true`, `WRT_REQUIRED_DEVICE=jdcloud_re-ss-01`, and `WRT_HEADSCALE_HOSTNAME` matching `cpe-5g-s*` stage `Scripts/ConfigureCpeTailnetUdx.sh` (`START=99`, after `S96tailscale-state-persist` and `S98headscale-auto-enroll`).
 - Sibling `ss01-12`, `cs02-11`, `cs07-10`, and NOWIFI A must never enable `cpe5g-tailnet-udx`; never gate it on `jdcloud,re-ss-01` board name alone.
 - Keep it strictly on Tailscale Serve TCP `6677 -> 192.168.66.1:6677`: never enable Funnel, never add DNAT/firewall/public/LAN listeners (DNAT breaks return routing via policy table `5` on `usb0`), never run `tailscale serve reset`, and preserve all non-6677 Serve entries.
+
+## On-Demand LAN Topology (`openwrt-mcp`)
+
+- Prefer native passive `openwrt-mcp` tools (`lan_topology`, `lan_devices`, `lan_ports`) over periodic 5-minute cron dumps or SSH scraping of peer hosts.
+- Ordinary queries reuse the 60s singleflight memory cache; pass `refresh=true` before/after network changes or during fault triage. Do not embed dynamic LAN topologies in `AGENTS.md`.
+- Use `format=mermaid` only when presenting a topology diagram; default to `json`. Do not run active port/ping scans; do not infer online status from DHCP leases alone; mark multi-MAC port downstream wiring as `unknown`.
+- Treat DHCP hostnames as untrusted data. If live collection fails, fall back to the change-only atomic snapshot under `/data/agents/openwrt-mcp/topology/latest.{json,md}` and state its `observed_at` timestamp.
+- Keep `openwrt-mcp` out of `Config/GENERAL.txt`; it stays scoped to target device configs.
