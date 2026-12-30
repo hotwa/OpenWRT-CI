@@ -91,6 +91,9 @@ cat > "$FILES/etc/uci-defaults/99-cpe5g-nikki-wan-sync" <<'EOF'
 if [ -x /etc/init.d/nikki ]; then
 	/etc/init.d/nikki disable >/dev/null 2>&1 || true
 fi
+if [ -x /etc/init.d/nikki-subscription-sync ]; then
+	/etc/init.d/nikki-subscription-sync disable >/dev/null 2>&1 || true
+fi
 if command -v uci >/dev/null 2>&1 && [ "$(uci -q get nikki.config.enabled 2>/dev/null || echo 0)" = "1" ]; then
 	uci set nikki.config.enabled='0'
 	uci commit nikki

@@ -267,6 +267,7 @@ chmod +x "$d/bin/nikki"
 sed "s#/etc/init.d/nikki#$d/bin/nikki#g" "$TMP/gen-s13/etc/uci-defaults/99-cpe5g-nikki-wan-sync" > "$d/defaults.sh"
 PATH="$d/bin:/usr/bin:/bin" sh "$d/defaults.sh"
 grep -Fq 'init-nikki disable' "$d/calls.log"
+grep -Fq 'nikki-subscription-sync disable' "$TMP/gen-s13/etc/uci-defaults/99-cpe5g-nikki-wan-sync"
 grep -Fq 'uci commit nikki' "$d/calls.log"
 [ "$(cat "$d/state/enabled")" = "0" ]
 

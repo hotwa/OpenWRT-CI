@@ -145,6 +145,25 @@ attempt_epoch="$(now_epoch)"
 last_success_epoch="$(previous_success_epoch)"
 acquire_lock || exit 0
 
+wan_gate="$(uci -q get cpe5g_nikki_wan_sync.main.enabled 2>/dev/null || echo 0)"
+case "$wan_gate" in
+  1|true|yes|on|enabled) wan_gate=1 ;;
+  *) wan_gate=0 ;;
+esac
+if [ "$wan_gate" -eq 1 ]; then
+  wan_status_file="${CPE5G_WAN_STATUS_FILE:-/var/run/mwan3track/wan/STATUS}"
+  wan_track="$(cat "$wan_status_file" 2>/dev/null | tr -d '\r\n' || true)"
+  wan_ubus_up="${CPE5G_WAN_UBUS_UP:-}"
+  if [ -z "$wan_ubus_up" ] && command -v ubus >/dev/null 2>&1 && command -v jsonfilter >/dev/null 2>&1; then
+    wan_ubus_up="$(ubus call network.interface.wan status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null || true)"
+  fi
+  if [ "$wan_track" != "online" ] || [ "$wan_ubus_up" != "true" ]; then
+    write_status deferred-wan "$attempt_epoch" "$last_success_epoch" 1 || true
+    log 'WAN-only Nikki gate active and wired wan is not online; subscription update deferred'
+    exit 0
+  fi
+fi
+
 ready=0
 attempt=0
 while [ "$attempt" -lt "$MAX_ATTEMPTS" ]; do
@@ -175,7 +194,9 @@ if service nikki update_subscription "$SECTION"; then
     exit 1
   fi
   uci set nikki.config.enabled='1'
-  uci commit nikki
+  if [ "$wan_gate" -ne 1 ]; then
+    uci commit nikki
+  fi
   success_epoch="$(now_epoch)"
   if [ "$enabled_before" -eq 1 ] && [ -n "$before_hash" ] && [ "$before_hash" = "$after_hash" ]; then
     if ! ensure_core_after_update; then

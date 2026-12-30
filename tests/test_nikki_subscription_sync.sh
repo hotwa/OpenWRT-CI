@@ -383,4 +383,85 @@ PATH="$BIN_DIR:$PATH" \
   "$SYNC"
 grep -Fxq 'last_result=deferred-wan' "$SYNC_STATUS"
 
+
+# CPE-5G S13 WAN-only gate: when cpe5g_nikki_wan_sync.main.enabled=1 and wired
+# wan is not online, nikki-subscription-sync must defer without downloading,
+# enabling nikki, committing enabled=1, or restarting mihomo (even when usb0 is
+# the main-table default route).
+GATE_BIN="$WORK_DIR/gate-bin"
+mkdir -p "$GATE_BIN"
+cp -f "$BIN_DIR/"* "$GATE_BIN/"
+cat >"$GATE_BIN/uci" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = -q ]; then shift; fi
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  get)
+    case "${1:-}" in
+      cpe5g_nikki_wan_sync.main.enabled) printf '%s\n' "${MOCK_WAN_GATE:-0}" ;;
+      nikki.config.profile) printf '%s\n' 'subscription:subscription' ;;
+      nikki.config.enabled) printf '%s\n' "${UCI_NIKKI_ENABLED:-0}" ;;
+      nikki.subscription.url) printf '%s\n' "${UCI_SUBSCRIPTION_URL:-}" ;;
+      nikki.subscription.success) printf '%s\n' "${UCI_SUBSCRIPTION_SUCCESS:-1}" ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  set)
+    [ -z "${UCI_SET_LOG:-}" ] || printf '%s\n' "$*" >>"$UCI_SET_LOG"
+    ;;
+  commit)
+    [ -z "${UCI_COMMIT_LOG:-}" ] || printf '%s\n' "$*" >>"$UCI_COMMIT_LOG"
+    ;;
+esac
+EOF
+chmod 0755 "$GATE_BIN/uci"
+
+GATE_STATUS="$WORK_DIR/gate-status"
+GATE_WAN_STATUS="$WORK_DIR/gate-wan-track"
+GATE_SERVICE_LOG="$WORK_DIR/gate-service.log"
+GATE_INIT_LOG="$WORK_DIR/gate-init.log"
+GATE_SET_LOG="$WORK_DIR/gate-uci-set.log"
+GATE_COMMIT_LOG="$WORK_DIR/gate-uci-commit.log"
+GATE_SUB_FILE="$WORK_DIR/gate-sub.yaml"
+: >"$GATE_SERVICE_LOG"; : >"$GATE_INIT_LOG"; : >"$GATE_SET_LOG"; : >"$GATE_COMMIT_LOG"
+printf 'disabled\n' >"$GATE_WAN_STATUS"
+PATH="$GATE_BIN:$PATH" \
+  MOCK_WAN_GATE=1 WAN_ROUTE=1 WAN_UP=0 \
+  CPE5G_WAN_STATUS_FILE="$GATE_WAN_STATUS" CPE5G_WAN_UBUS_UP=false \
+  UCI_NIKKI_ENABLED=0 UCI_SUBSCRIPTION_URL='https://secret.example/subscription?token=do-not-leak' \
+  NIKKI_SUBSCRIPTION_NIKKI_CONFIG="$SYNC_CONFIG" \
+  NIKKI_SUBSCRIPTION_NIKKI_INIT="$GATE_BIN/nikki-init" \
+  NIKKI_SUBSCRIPTION_STATUS_FILE="$GATE_STATUS" \
+  NIKKI_SUBSCRIPTION_LOCK_FILE="$SYNC_LOCK_FILE" \
+  NIKKI_SUBSCRIPTION_FILE="$GATE_SUB_FILE" \
+  NIKKI_INIT_LOG="$GATE_INIT_LOG" NIKKI_SERVICE_LOG="$GATE_SERVICE_LOG" \
+  UCI_SET_LOG="$GATE_SET_LOG" UCI_COMMIT_LOG="$GATE_COMMIT_LOG" \
+  "$SYNC"
+grep -Fxq 'last_result=deferred-wan' "$GATE_STATUS"
+[ ! -s "$GATE_SERVICE_LOG" ] || { echo 'WAN gate unexpectedly updated subscription while wan was offline' >&2; exit 1; }
+[ ! -s "$GATE_INIT_LOG" ] || { echo 'WAN gate unexpectedly restarted nikki while wan was offline' >&2; exit 1; }
+[ ! -s "$GATE_SET_LOG" ] || { echo 'WAN gate unexpectedly set nikki.config.enabled while wan was offline' >&2; exit 1; }
+[ ! -s "$GATE_COMMIT_LOG" ] || { echo 'WAN gate unexpectedly committed nikki while wan was offline' >&2; exit 1; }
+
+# When WAN-only gate is active AND wired wan is truly online, update runs with
+# RAM-only enabled=1 (no uci commit nikki) so reboot without wan stays disabled.
+: >"$GATE_SERVICE_LOG"; : >"$GATE_INIT_LOG"; : >"$GATE_SET_LOG"; : >"$GATE_COMMIT_LOG"
+printf 'online\n' >"$GATE_WAN_STATUS"
+PATH="$GATE_BIN:$PATH" \
+  MOCK_WAN_GATE=1 WAN_ROUTE=1 WAN_UP=1 MOCK_CORE_MARKER="$MOCK_CORE_MARKER" MOCK_INIT_START_CORE=1 \
+  CPE5G_WAN_STATUS_FILE="$GATE_WAN_STATUS" CPE5G_WAN_UBUS_UP=true \
+  UCI_NIKKI_ENABLED=0 UCI_SUBSCRIPTION_URL='https://secret.example/subscription?token=do-not-leak' \
+  NIKKI_SUBSCRIPTION_NIKKI_CONFIG="$SYNC_CONFIG" \
+  NIKKI_SUBSCRIPTION_NIKKI_INIT="$GATE_BIN/nikki-init" \
+  NIKKI_SUBSCRIPTION_STATUS_FILE="$GATE_STATUS" \
+  NIKKI_SUBSCRIPTION_LOCK_FILE="$SYNC_LOCK_FILE" \
+  NIKKI_SUBSCRIPTION_FILE="$GATE_SUB_FILE" \
+  NIKKI_SERVICE_CONTENT='updated' \
+  NIKKI_INIT_LOG="$GATE_INIT_LOG" NIKKI_SERVICE_LOG="$GATE_SERVICE_LOG" \
+  UCI_SET_LOG="$GATE_SET_LOG" UCI_COMMIT_LOG="$GATE_COMMIT_LOG" \
+  "$SYNC"
+grep -Fxq 'last_result=success' "$GATE_STATUS"
+grep -Fq 'nikki.config.enabled=1' "$GATE_SET_LOG"
+[ ! -s "$GATE_COMMIT_LOG" ] || { echo 'WAN gate must not commit nikki.config.enabled=1 to flash' >&2; exit 1; }
+
 echo 'nikki subscription sync test passed'
